@@ -56,6 +56,39 @@ const AccidentalGlyph: React.FC<{ type: '#' | 'b' | 'n'; x: number; y: number; s
   );
 };
 
+/** Pick-stroke symbol: classic downstroke (⊓) or upstroke (∨) centered at (x, y). */
+const PickStrokeGlyph: React.FC<{ type: 'down' | 'up'; x: number; y: number }> = ({ type, x, y }) => {
+  if (type === 'down') {
+    return (
+      <g transform={`translate(${x}, ${y})`}>
+        <line x1={-4.5} y1={-4.5} x2={4.5} y2={-4.5} stroke="#000" strokeWidth={2.6} strokeLinecap="square" />
+        <line x1={-4.5} y1={-4.5} x2={-4.5} y2={4.5} stroke="#000" strokeWidth={1.4} strokeLinecap="round" />
+        <line x1={4.5} y1={-4.5} x2={4.5} y2={4.5} stroke="#000" strokeWidth={1.4} strokeLinecap="round" />
+      </g>
+    );
+  }
+  return (
+    <polyline
+      points={`${x - 4.2},${y - 4.5} ${x},${y + 4.5} ${x + 4.2},${y - 4.5}`}
+      fill="none"
+      stroke="#000"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  );
+};
+
+/** Left-hand fingering number (1, 2, 3, 4, T) inside a circle, centered at (x, y). */
+const FingeringGlyph: React.FC<{ value: string | number; x: number; y: number }> = ({ value, x, y }) => (
+  <g transform={`translate(${x}, ${y})`}>
+    <circle cx={0} cy={0} r={5.8} fill="#fff" stroke="#000" strokeWidth={1.15} />
+    <text x={0} y={3.1} fontSize={8.5} fontWeight="bold" textAnchor="middle" fontFamily={SANS} fill="#000">
+      {value}
+    </text>
+  </g>
+);
+
 const RestGlyph: React.FC<{ ev: TabEvent; cx: number; cy: number }> = ({ ev, cx, cy }) => {
   const flags = flagsOf(ev.duration);
   let glyph: React.ReactNode;
@@ -791,6 +824,33 @@ export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = fal
                                 <circle cx={cx} cy={staffBottom + 4.5} r={1.8} fill="#000" />
                               )}
 
+                              {/* Left-hand fingerings (circled numbers above note/staff) */}
+                              {!ev.rest && score.showFingerings !== false && ev.fingerings && (() => {
+                                const items: { s: number; val: string | number }[] = [];
+                                ev.fingerings.forEach((f, s) => {
+                                  if (f !== null && ev.frets[s] !== null) items.push({ s, val: f });
+                                });
+                                if (!items.length) return null;
+                                // Stack from lowest string (bottom) to highest string (top)
+                                return items.map((item, idx) => (
+                                  <FingeringGlyph
+                                    key={`fg-${ev.id}-${item.s}`}
+                                    value={item.val}
+                                    x={cx}
+                                    y={staffTop - 16 - idx * 13}
+                                  />
+                                ));
+                              })()}
+
+                              {/* Pick stroke (down ⊓ / up ∨) */}
+                              {!ev.rest && ev.pickStroke && (() => {
+                                const fingCount = score.showFingerings !== false && ev.fingerings
+                                  ? ev.fingerings.filter((f, s) => f !== null && ev.frets[s] !== null).length
+                                  : 0;
+                                const py = fingCount > 0 ? staffTop - 16 - fingCount * 13 - 3 : staffTop - 27;
+                                return <PickStrokeGlyph type={ev.pickStroke} x={cx} y={py} />;
+                              })()}
+
                               {/* Rhythm below Tablatura */}
                               {ev.rest ? (
                                 <RestGlyph ev={ev} cx={cx} cy={staffBottom + 22} />
@@ -845,7 +905,13 @@ export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = fal
 
                   {/* Chord symbols / diagrams */}
                   {m.events.map((ev, ei) => ev.chord ? (
-                    <ChordMark key={`ch-${ev.id}`} chord={ev.chord} cx={ml.slots[ei].cx} staffTop={hasNotation ? notTop - 8 : staffTop} hasDiagramInSystem={metrics[si].hasDiagram} />
+                    <ChordMark
+                      key={`ch-${ev.id}`}
+                      chord={ev.chord}
+                      cx={ml.slots[ei].cx}
+                      staffTop={hasNotation ? notTop - 8 : (metrics[si].hasPickOrFingering ? staffTop - 26 : staffTop)}
+                      hasDiagramInSystem={metrics[si].hasDiagram}
+                    />
                   ) : null)}
 
                   {/* Tuplet brackets */}

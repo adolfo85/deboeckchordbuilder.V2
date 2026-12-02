@@ -59,6 +59,8 @@ export interface TabChordDiagram {
 
 export type BendType = 'half' | 'full' | '1.5' | '2';
 export type HarmonicType = 'natural' | 'pinch';
+export type PickStrokeType = 'down' | 'up';
+export type FingeringValue = 1 | 2 | 3 | 4 | 'T';
 
 export interface TabEvent {
   id: string;
@@ -67,6 +69,10 @@ export interface TabEvent {
   rest: boolean;
   /** One entry per string; index 0 = lowest string (low E). null = string not played. */
   frets: (number | null)[];
+  /** Per string: left-hand fingering (1, 2, 3, 4, T). */
+  fingerings?: (FingeringValue | null)[];
+  /** Event-level pick stroke direction: down (⊓) or up (∨). */
+  pickStroke?: PickStrokeType | null;
   /** Per string: tied to the same fret on the same string in the next event. */
   ties?: boolean[];
   /** Per string: hammer-on / pull-off to the next event on the same string. */
@@ -116,6 +122,7 @@ export interface TabScore {
   tuningId?: string;
   measuresPerSystem: number;
   showStandardNotation?: boolean;
+  showFingerings?: boolean;
   staffGap?: number;
   keySig?: string;
   playbackArticulation?: 'legato' | 'ring' | 'staccato';

@@ -384,31 +384,47 @@ export const fretToNotationPitch = (
   return { totalStep, accidental: renderAcc };
 };
 
-/** Vertical position of each system; systems with chords, techniques, sections, or standard notation above the staff are taller. */
-export const systemMetrics = (score: TabScore): { systems: { top: number; extra: number; hasDiagram: boolean }[]; height: number } => {
+/** Vertical position of each system; systems with chords, techniques, fingerings, pick strokes, sections, or standard notation above the staff are taller. */
+export const systemMetrics = (score: TabScore): { systems: { top: number; extra: number; hasDiagram: boolean; hasPickOrFingering: boolean }[]; height: number } => {
   const per = Math.max(1, score.measuresPerSystem);
   const staffGap = score.staffGap ?? DEFAULT_STAFF_GAP;
   const notationExtra = score.showStandardNotation ? staffGap + 32 + 20 : 0;
-  const systems: { top: number; extra: number; hasDiagram: boolean }[] = [];
+  const showFing = score.showFingerings !== false;
+  const systems: { top: number; extra: number; hasDiagram: boolean; hasPickOrFingering: boolean }[] = [];
   let top = 0;
   for (let start = 0; start < score.measures.length; start += per) {
     let extra = notationExtra;
     let hasDiagram = false;
     let hasTopMarks = false;
+    let hasPickOrFingering = false;
+    let maxFingerStack = 0;
     score.measures.slice(start, start + per).forEach(m => {
       if (m.section || m.ending) hasTopMarks = true;
       m.events.forEach(e => {
         if (e.palmMute || e.letRing || e.bends?.some(Boolean) || e.vibrato?.some(Boolean)) hasTopMarks = true;
+        if (e.pickStroke) hasPickOrFingering = true;
+        if (showFing && e.fingerings) {
+          const count = e.fingerings.filter((f, idx) => f !== null && e.frets[idx] !== null).length;
+          if (count > 0) {
+            hasPickOrFingering = true;
+            maxFingerStack = Math.max(maxFingerStack, count);
+          }
+        }
         if (e.chord) {
           if (e.chord.showDiagram) hasDiagram = true;
           extra = Math.max(extra, notationExtra + (e.chord.showDiagram ? CHORD_DIAGRAM_H : CHORD_NAME_H));
         }
       });
     });
-    if (hasTopMarks && !score.showStandardNotation) {
-      extra = Math.max(extra, 18);
+    if (!score.showStandardNotation) {
+      if (hasPickOrFingering) {
+        const fingExtra = maxFingerStack > 1 ? (maxFingerStack - 1) * 13 : 0;
+        extra = Math.max(extra, 36 + fingExtra);
+      } else if (hasTopMarks) {
+        extra = Math.max(extra, 18);
+      }
     }
-    systems.push({ top, extra, hasDiagram });
+    systems.push({ top, extra, hasDiagram, hasPickOrFingering });
     top += LAYOUT.stride + extra;
   }
   return { systems, height: Math.max(top, LAYOUT.stride) };
