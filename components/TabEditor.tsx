@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Camera, Trash2, Plus, Eraser, Music, Clock,
+  Camera, Trash2, Plus, Eraser, Music, ChevronDown, ChevronUp, Clock,
   LayoutGrid, Guitar, Layers, Play, Pause, Square, PanelLeft, PanelLeftClose,
   Undo2, Redo2, Copy, ClipboardPaste, Repeat, Download, FileText, Check, X, Volume2
 } from 'lucide-react';
@@ -11,7 +11,7 @@ import {
 import { TabStaff } from './TabStaff';
 import { TabChordBuilder } from './TabChordBuilder';
 import {
-  NOTE_VALUES, TIME_SIG_PRESETS, TAB_WIDTH, MAX_FRET, STRING_COUNT,
+  NOTE_VALUES, TIME_SIG_PRESETS, TAB_WIDTH, MAX_FRET, STRING_COUNT, PAGE, systemMetrics,
   createEvent, createMeasure, createEmptyScore, emptyFrets, measureCapacity, measureUsed,
   resizeEvent, writeFret, advanceFrom, TUPLETS, insertTuplet, removeTuplet,
   getKeySig, DEFAULT_STAFF_GAP, cloneScore, getTuningStringLabels,
@@ -54,6 +54,29 @@ const BEND_TEXT: Record<BendType, string> = { half: '½', full: 'full', '1.5': '
 const FINGERING_OPTIONS: FingeringValue[] = [1, 2, 3, 4, 'T'];
 const FINGERING_CYCLE: (FingeringValue | null)[] = [null, 1, 2, 3, 4, 'T'];
 
+/** Collapsible sidebar group: shows only its title until clicked. */
+const AccordionSection: React.FC<{
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  badge?: string;
+  children: React.ReactNode;
+}> = ({ title, open, onToggle, badge, children }) => (
+  <div className="bg-slate-950/90 border border-slate-800 rounded-xl overflow-hidden">
+    <button
+      onClick={onToggle}
+      className="w-full px-3 py-2.5 flex items-center justify-between bg-slate-950 hover:bg-slate-800/60 transition-colors text-left"
+    >
+      <span className="text-xs font-bold text-slate-200">{title}</span>
+      <span className="flex items-center gap-1.5">
+        {badge && <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-950/80 text-indigo-300 font-mono">{badge}</span>}
+        {open ? <ChevronUp size={13} className="text-slate-400" /> : <ChevronDown size={13} className="text-slate-400" />}
+      </span>
+    </button>
+    {open && <div className="p-3 border-t border-slate-800/80 space-y-2.5 bg-slate-900/40">{children}</div>}
+  </div>
+);
+
 export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture }) => {
   const [cursor, setCursorState] = useState<TabCursor>({ m: 0, slot: 0, string: 5 });
   const [duration, setDuration] = useState<NoteValue>('q');
@@ -66,6 +89,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
   // Sidebar & tabs
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<'notation' | 'chords' | 'measure'>('notation');
+  const [openSec, setOpenSec] = useState<Record<string, boolean>>({ duration: true, frets: true });
+  const toggleSec = (k: string) => setOpenSec(prev => ({ ...prev, [k]: !prev[k] }));
 
   // Undo / Redo stacks
   const [undoStack, setUndoStack] = useState<TabScore[]>([]);
@@ -592,6 +617,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
   const used = measureUsed(curMeasure);
   const cap = measureCapacity(curMeasure.timeSig);
   const over = used > cap + 0.001;
+  const { pageCount } = systemMetrics(score, TAB_WIDTH, true);
+  const totalPaperHeight = pageCount * PAGE.height + (pageCount - 1) * PAGE.gap;
   const btn = 'px-2 py-1 rounded-lg text-xs font-bold border transition-colors';
   const on = 'bg-indigo-600 border-indigo-400 text-white';
   const off = 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700';
@@ -614,6 +641,13 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
           <span className="text-[11px] text-slate-400 hidden lg:inline font-mono">
             C.{safeM + 1} · {curMeasure.timeSig.num}/{curMeasure.timeSig.den} · ♩={curMeasure.tempo}
           </span>
+          <div className="flex items-center gap-1 pl-2 border-l border-slate-800">
+            <button onClick={handleUndo} disabled={undoStack.length === 0} title="Deshacer (Ctrl+Z)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}><Undo2 size={14} /></button>
+            <button onClick={handleRedo} disabled={redoStack.length === 0} title="Rehacer (Ctrl+Y)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}><Redo2 size={14} /></button>
+            <button onClick={handleCopyEvent} disabled={!curEvent} title="Copiar columna (Ctrl+C)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}><Copy size={13} /></button>
+            <button onClick={handlePasteEvent} disabled={!copiedEvent} title="Pegar columna (Ctrl+V)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}><ClipboardPaste size={13} /></button>
+            <button onClick={() => deleteAtCursor(false)} title="Borrar nota (Supr)" className={`${btn} ${off} hover:!bg-red-900 px-1.5`}><Trash2 size={13} /></button>
+          </div>
         </div>
 
         {/* PLAYBACK BAR */}
@@ -730,99 +764,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
         </div>
       </div>
 
-      {/* QUICK NOTATION & TECHNIQUE RIBBON (organized by category) */}
-      <div className="bg-slate-900/90 border-b border-slate-800 px-3 py-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 shrink-0 z-30">
-        {/* Cat 1: Edición */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-800">
-          <span className="text-[9px] uppercase tracking-wider font-bold text-slate-500 mr-0.5 hidden xl:inline">Edición</span>
-          <button onClick={handleUndo} disabled={undoStack.length === 0} title="Deshacer (Ctrl+Z)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}>
-            <Undo2 size={14} />
-          </button>
-          <button onClick={handleRedo} disabled={redoStack.length === 0} title="Rehacer (Ctrl+Y)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}>
-            <Redo2 size={14} />
-          </button>
-          <button onClick={insertSlotHere} title="Insertar silencio antes del cursor (Insert)" className={`${btn} ${off}`}>+ Ins</button>
-          <button onClick={handleCopyEvent} disabled={!curEvent} title="Copiar columna (Ctrl+C)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}><Copy size={13} /></button>
-          <button onClick={handlePasteEvent} disabled={!copiedEvent} title="Pegar columna (Ctrl+V)" className={`${btn} ${off} disabled:opacity-35 px-1.5`}><ClipboardPaste size={13} /></button>
-          <button onClick={() => deleteAtCursor(false)} title="Borrar nota (Supr)" className={`${btn} ${off} hover:!bg-red-900 px-1.5`}><Trash2 size={13} /></button>
-        </div>
-
-        {/* Cat 2: Duración y Ritmo */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-800">
-          <span className="text-[9px] uppercase tracking-wider font-bold text-slate-500 mr-0.5 hidden xl:inline">Duración</span>
-          {NOTE_VALUES.map(n => (
-            <button
-              key={n.id}
-              title={n.name}
-              onClick={() => chooseDuration(n.id)}
-              className={`px-1.5 py-0.5 rounded-lg border transition-colors flex items-center gap-1 ${duration === n.id ? on : off}`}
-            >
-              <NoteIcon v={n.id} />
-            </button>
-          ))}
-          <button onClick={toggleDot} title="Puntillo (.)" className={`${btn} ${dotted ? on : off}`}>.</button>
-          <button onClick={toggleRest} title="Silencio (R)" className={`${btn} ${curEvent?.rest ? on : off}`}>Sil.</button>
-        </div>
-
-        {/* Cat 3: Púa y Digitación */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-800">
-          <span className="text-[9px] uppercase tracking-wider font-bold text-slate-500 mr-0.5 hidden xl:inline">Púa/Dedos</span>
-          <button
-            onClick={() => togglePickStroke('down')}
-            disabled={!curEvent || curEvent.rest}
-            title="Púa abajo (D)"
-            className={`${btn} ${curPickStroke === 'down' ? on : off} disabled:opacity-35`}
-          >
-            ⊓
-          </button>
-          <button
-            onClick={() => togglePickStroke('up')}
-            disabled={!curEvent || curEvent.rest}
-            title="Púa arriba (U)"
-            className={`${btn} ${curPickStroke === 'up' ? on : off} disabled:opacity-35`}
-          >
-            ∨
-          </button>
-          {FINGERING_OPTIONS.map(f => (
-            <button
-              key={String(f)}
-              onClick={() => setFingering(curFingering === f ? null : f)}
-              disabled={curFret === null}
-              title={`Dedo ${f} (F para alternar)`}
-              className={`w-6 h-6 rounded-full text-[11px] font-bold border transition-colors flex items-center justify-center ${
-                curFingering === f ? on : off
-              } disabled:opacity-35`}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-
-        {/* Cat 4: Ligaduras y Bends */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-800">
-          <span className="text-[9px] uppercase tracking-wider font-bold text-slate-500 mr-0.5 hidden xl:inline">Fraseo</span>
-          <button onClick={() => toggleStringBool('ties')} title="Ligadura (L)" className={`${btn} ${curEvent?.ties?.[cur.string] ? on : off}`}>⌒ L</button>
-          <button onClick={() => toggleStringBool('hammerPull')} title="Hammer-on / Pull-off (H)" className={`${btn} ${curEvent?.hammerPull?.[cur.string] ? on : off}`}>H/P</button>
-          <button onClick={() => toggleStringBool('slides')} title="Slide / Arrastre (S)" className={`${btn} ${curEvent?.slides?.[cur.string] ? on : off}`}>/ SL</button>
-          <button onClick={cycleBend} title="Bend (B) — pulsa para alternar ½, full, 1½, 2" className={`${btn} ${curBend ? on : off}`}>
-            {curBend ? `↗ ${BEND_TEXT[curBend]}` : '↗ Bend'}
-          </button>
-          <button onClick={() => toggleStringBool('vibrato')} title="Vibrato (V)" className={`${btn} ${curEvent?.vibrato?.[cur.string] ? on : off}`}>~ Vib</button>
-        </div>
-
-        {/* Cat 5: Expresión y Timbre */}
-        <div className="flex items-center gap-1">
-          <span className="text-[9px] uppercase tracking-wider font-bold text-slate-500 mr-0.5 hidden xl:inline">Expresión</span>
-          <button onClick={cycleHarmonic} title="Armónico Natural <> / Pinch [] (N)" className={`${btn} ${curHarmonic ? on : off}`}>
-            {curHarmonic === 'pinch' ? '[P.H.]' : '<Arm>'}
-          </button>
-          <button onClick={() => toggleStringBool('ghost')} title="Nota fantasma (G)" className={`${btn} ${curEvent?.ghost?.[cur.string] ? on : off}`}>(G)</button>
-          <button onClick={() => curEvent && !curEvent.rest && patchEvent({ palmMute: !curEvent.palmMute })} title="Palm Mute (P)" className={`${btn} ${curEvent?.palmMute ? on : off}`}>P.M.</button>
-          <button onClick={() => curEvent && !curEvent.rest && patchEvent({ accent: !curEvent.accent })} title="Acento" className={`${btn} ${curEvent?.accent ? on : off}`}>&gt;</button>
-          <button onClick={() => curEvent && !curEvent.rest && patchEvent({ staccato: !curEvent.staccato })} title="Staccato" className={`${btn} ${curEvent?.staccato ? on : off}`}>Stacc.</button>
-        </div>
-      </div>
-
       {/* MAIN WORKSPACE */}
       <div className="flex-grow flex overflow-hidden relative">
         {/* 3-TAB LATERAL SIDEBAR */}
@@ -864,12 +805,41 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
               <div className="flex-grow overflow-y-auto p-3.5 space-y-4">
                 {sidebarTab === 'notation' && (
                   <>
-                    {/* Categoría 1: Teclado de Trastes */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] uppercase font-bold text-indigo-300">
-                          1. Trastes · Cda {stringLabels[cur.string]}
-                        </span>
+                    {/* 1. Duración y Ritmo */}
+                    <AccordionSection
+                      title="Duración y Ritmo"
+                      open={!!openSec.duration}
+                      onToggle={() => toggleSec('duration')}
+                      badge={`${NOTE_VALUES.find(n => n.id === duration)?.name}${dotted ? ' (punt.)' : ''}`}
+                    >
+                      <div className="grid grid-cols-6 gap-1">
+                        {NOTE_VALUES.map(n => (
+                          <button
+                            key={n.id}
+                            title={n.name}
+                            onClick={() => chooseDuration(n.id)}
+                            className={`flex flex-col items-center px-1 py-1.5 rounded-lg border transition-colors ${duration === n.id ? on : off}`}
+                          >
+                            <NoteIcon v={n.id} />
+                            <span className="text-[8px] font-bold leading-none mt-1 truncate">{n.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <button onClick={toggleDot} title="Puntillo (.)" className={`${btn} ${dotted ? on : off}`}>Puntillo (.)</button>
+                        <button onClick={toggleRest} title="Silencio (R)" className={`${btn} ${curEvent?.rest ? on : off}`}>Silencio (R)</button>
+                        <button onClick={insertSlotHere} title="Insertar silencio antes del cursor (Insert)" className={`${btn} ${off}`}>+ Insertar</button>
+                      </div>
+                    </AccordionSection>
+
+                    {/* 2. Trastes */}
+                    <AccordionSection
+                      title="Trastes"
+                      open={!!openSec.frets}
+                      onToggle={() => toggleSec('frets')}
+                      badge={`Cda ${stringLabels[cur.string]}${curFret !== null ? ` · ${curFret}` : ''}`}
+                    >
+                      <div className="flex items-center justify-end">
                         <button
                           onClick={() => { cancelPending(); setAutoAdvance(!autoAdvance); }}
                           className={`px-2 py-0.5 rounded text-[10px] font-bold border ${autoAdvance ? on : off}`}
@@ -890,18 +860,22 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           </button>
                         ))}
                       </div>
-                    </div>
+                    </AccordionSection>
 
-                    {/* Categoría 2: Púa y Digitación de Mano Izquierda */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                    {/* 3. Púa y Digitación */}
+                    <AccordionSection
+                      title="Púa y Digitación"
+                      open={!!openSec.pick}
+                      onToggle={() => toggleSec('pick')}
+                      badge={[curPickStroke === 'down' ? '⊓' : curPickStroke === 'up' ? '∨' : '', curFingering !== null ? `dedo ${curFingering}` : ''].filter(Boolean).join(' · ') || undefined}
+                    >
                       <div className="flex items-center justify-between">
-                        <span className="text-[10px] uppercase font-bold text-indigo-300">2. Púa y Digitación</span>
+                        <span className="text-[10px] text-slate-400 font-bold">Mostrar digitación en la tablatura</span>
                         <button
                           onClick={() => updateScore({ ...score, showFingerings: !showFingerings }, false)}
                           className={`px-2 py-0.5 rounded text-[10px] font-bold border ${showFingerings ? on : off}`}
-                          title="Activar o desactivar la visualización de digitación en la tablatura"
                         >
-                          Ver Digitación: {showFingerings ? 'ON' : 'OFF'}
+                          {showFingerings ? 'ON' : 'OFF'}
                         </button>
                       </div>
 
@@ -935,7 +909,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                       </div>
 
                       <div>
-                        <span className="text-[10px] text-slate-400 font-bold block mb-1">Digitación Mano Izquierda (cuerda actual)</span>
+                        <span className="text-[10px] text-slate-400 font-bold block mb-1">Digitación Mano Izquierda (cuerda actual · F)</span>
                         <div className="grid grid-cols-6 gap-1">
                           {FINGERING_OPTIONS.map(f => (
                             <button
@@ -959,19 +933,23 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           </button>
                         </div>
                       </div>
-                    </div>
+                    </AccordionSection>
 
-                    {/* Categoría 3: Ligaduras, Bends y Fraseo */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
-                      <span className="text-[10px] uppercase font-bold text-indigo-300 block">3. Ligaduras, Bends y Fraseo</span>
+                    {/* 4. Ligaduras, Bends y Fraseo */}
+                    <AccordionSection
+                      title="Ligaduras, Bends y Fraseo"
+                      open={!!openSec.phrasing}
+                      onToggle={() => toggleSec('phrasing')}
+                      badge={(curEvent?.ties?.[cur.string] || curEvent?.hammerPull?.[cur.string] || curEvent?.slides?.[cur.string] || curEvent?.vibrato?.[cur.string] || curBend) ? 'Activo' : undefined}
+                    >
                       <div className="grid grid-cols-4 gap-1.5">
-                        <button disabled={curFret === null} onClick={() => toggleStringBool('ties')} className={`${btn} ${curEvent?.ties?.[cur.string] ? on : off} disabled:opacity-40`}>⌒ Lig.</button>
-                        <button disabled={curFret === null} onClick={() => toggleStringBool('hammerPull')} className={`${btn} ${curEvent?.hammerPull?.[cur.string] ? on : off} disabled:opacity-40`}>H/P</button>
-                        <button disabled={curFret === null} onClick={() => toggleStringBool('slides')} className={`${btn} ${curEvent?.slides?.[cur.string] ? on : off} disabled:opacity-40`}>/ Slide</button>
-                        <button disabled={curFret === null} onClick={() => toggleStringBool('vibrato')} className={`${btn} ${curEvent?.vibrato?.[cur.string] ? on : off} disabled:opacity-40`}>~ Vib</button>
+                        <button disabled={curFret === null} onClick={() => toggleStringBool('ties')} title="Ligadura (L)" className={`${btn} ${curEvent?.ties?.[cur.string] ? on : off} disabled:opacity-40`}>⌒ Lig.</button>
+                        <button disabled={curFret === null} onClick={() => toggleStringBool('hammerPull')} title="Hammer-on / Pull-off (H)" className={`${btn} ${curEvent?.hammerPull?.[cur.string] ? on : off} disabled:opacity-40`}>H/P</button>
+                        <button disabled={curFret === null} onClick={() => toggleStringBool('slides')} title="Slide (S)" className={`${btn} ${curEvent?.slides?.[cur.string] ? on : off} disabled:opacity-40`}>/ Slide</button>
+                        <button disabled={curFret === null} onClick={() => toggleStringBool('vibrato')} title="Vibrato (V)" className={`${btn} ${curEvent?.vibrato?.[cur.string] ? on : off} disabled:opacity-40`}>~ Vib</button>
                       </div>
                       <div>
-                        <span className="text-[10px] text-slate-400 font-bold block mb-1">Bend (cuerda actual)</span>
+                        <span className="text-[10px] text-slate-400 font-bold block mb-1">Bend (cuerda actual · B)</span>
                         <div className="grid grid-cols-5 gap-1">
                           {BEND_CYCLE.map(b => (
                             <button
@@ -985,34 +963,39 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           ))}
                         </div>
                       </div>
-                    </div>
+                    </AccordionSection>
 
-                    {/* Categoría 4: Expresión y Timbre */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
-                      <span className="text-[10px] uppercase font-bold text-indigo-300 block">4. Expresión y Timbre</span>
+                    {/* 5. Expresión y Timbre */}
+                    <AccordionSection
+                      title="Expresión y Timbre"
+                      open={!!openSec.expression}
+                      onToggle={() => toggleSec('expression')}
+                      badge={(curHarmonic || curEvent?.ghost?.[cur.string] || curEvent?.palmMute || curEvent?.letRing || curEvent?.accent || curEvent?.staccato) ? 'Activo' : undefined}
+                    >
                       <div>
-                        <span className="text-[10px] text-slate-400 font-bold block mb-1">Armónico (cuerda actual)</span>
+                        <span className="text-[10px] text-slate-400 font-bold block mb-1">Armónico (cuerda actual · N)</span>
                         <div className="grid grid-cols-3 gap-1.5">
                           <button disabled={curFret === null} onClick={() => setHarmonic(null)} className={`${btn} ${curHarmonic === null ? on : off} disabled:opacity-40`}>Normal</button>
                           <button disabled={curFret === null} onClick={() => setHarmonic('natural')} className={`${btn} ${curHarmonic === 'natural' ? on : off} disabled:opacity-40`}>Natural &lt;&gt;</button>
                           <button disabled={curFret === null} onClick={() => setHarmonic('pinch')} className={`${btn} ${curHarmonic === 'pinch' ? on : off} disabled:opacity-40`}>Pinch []</button>
                         </div>
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5 pt-1">
-                        <button disabled={curFret === null} onClick={() => toggleStringBool('ghost')} className={`${btn} ${curEvent?.ghost?.[cur.string] ? on : off} disabled:opacity-40`}>Ghost (G)</button>
-                        <button disabled={!curEvent || curEvent.rest} onClick={() => curEvent && patchEvent({ palmMute: !curEvent.palmMute })} className={`${btn} ${curEvent?.palmMute ? on : off} disabled:opacity-40`}>P.M. (P)</button>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button disabled={curFret === null} onClick={() => toggleStringBool('ghost')} title="Nota fantasma (G)" className={`${btn} ${curEvent?.ghost?.[cur.string] ? on : off} disabled:opacity-40`}>Ghost (G)</button>
+                        <button disabled={!curEvent || curEvent.rest} onClick={() => curEvent && patchEvent({ palmMute: !curEvent.palmMute })} title="Palm Mute (P)" className={`${btn} ${curEvent?.palmMute ? on : off} disabled:opacity-40`}>P.M. (P)</button>
                         <button disabled={!curEvent || curEvent.rest} onClick={() => curEvent && patchEvent({ letRing: !curEvent.letRing })} className={`${btn} ${curEvent?.letRing ? on : off} disabled:opacity-40`}>Let Ring</button>
                         <button disabled={!curEvent || curEvent.rest} onClick={() => curEvent && patchEvent({ accent: !curEvent.accent })} className={`${btn} ${curEvent?.accent ? on : off} disabled:opacity-40`}>Acento &gt;</button>
                         <button disabled={!curEvent || curEvent.rest} onClick={() => curEvent && patchEvent({ staccato: !curEvent.staccato })} className={`${btn} ${curEvent?.staccato ? on : off} disabled:opacity-40`}>Staccato</button>
                       </div>
-                    </div>
+                    </AccordionSection>
 
-                    {/* Categoría 5: Alteraciones y Enarmonía */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] uppercase font-bold text-indigo-300">5. Alteraciones (E)</span>
-                        {curFret !== null && <span className="text-[11px] text-amber-300 font-mono font-bold">Traste {curFret}</span>}
-                      </div>
+                    {/* 6. Alteraciones */}
+                    <AccordionSection
+                      title="Alteraciones (♯ ♭ ♮)"
+                      open={!!openSec.accidentals}
+                      onToggle={() => toggleSec('accidentals')}
+                      badge={curAccidental ? (curAccidental === '#' ? '♯' : curAccidental === 'b' ? '♭' : '♮') : undefined}
+                    >
                       <div className="grid grid-cols-4 gap-1.5">
                         {([
                           { v: null, lbl: 'Auto' },
@@ -1030,11 +1013,16 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           </button>
                         ))}
                       </div>
-                    </div>
+                      <p className="text-[10px] text-slate-500">Atajo: <kbd className="px-1 bg-slate-800 rounded">E</kbd> alterna Auto / ♯ / ♭ / ♮</p>
+                    </AccordionSection>
 
-                    {/* Categoría 6: Grupos Irregulares */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <span className="text-[10px] uppercase font-bold text-indigo-300 block">6. Grupos Irregulares (Tuplets)</span>
+                    {/* 7. Grupos Irregulares */}
+                    <AccordionSection
+                      title="Grupos Irregulares"
+                      open={!!openSec.tuplets}
+                      onToggle={() => toggleSec('tuplets')}
+                      badge={curEvent?.tuplet ? `${curEvent.tuplet.actual}:${curEvent.tuplet.normal}` : undefined}
+                    >
                       <div className="flex items-center gap-1.5">
                         <select
                           value={tupletKey}
@@ -1048,7 +1036,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           <button onClick={dropTuplet} className={`${btn} ${off} hover:!bg-red-900`}>Quitar</button>
                         )}
                       </div>
-                    </div>
+                    </AccordionSection>
                   </>
                 )}
 
@@ -1262,31 +1250,50 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
           )}
         </div>
 
-        {/* PAPER CANVAS */}
+        {/* PAPER CANVAS (Paginated A4 Sheets) */}
         <div className="flex-grow overflow-auto bg-slate-800 p-6 flex justify-center items-start">
-          <div className="bg-white text-black rounded shadow-2xl p-6 h-fit" style={{ width: TAB_WIDTH + 48 }}>
-            <input
-              value={score.title}
-              onChange={e => onChange({ ...score, title: e.target.value })}
-              placeholder="Título de la tablatura (opcional)"
-              className="w-full text-xl font-bold outline-none bg-transparent placeholder-slate-300"
-              style={{ fontFamily: "'Times New Roman', serif" }}
-            />
-            <input
-              value={score.subtitle || ''}
-              onChange={e => onChange({ ...score, subtitle: e.target.value })}
-              placeholder="Autor / subtítulo / notas (opcional)"
-              className="w-full text-xs text-slate-500 outline-none bg-transparent placeholder-slate-300 mb-4"
-            />
-            <TabStaff
-              score={score}
-              width={TAB_WIDTH}
-              editable
-              cursor={cur}
-              onCursorChange={setCursor}
-              playbackCursor={playbackCursor}
-              onStaffGapChange={gap => onChange({ ...score, staffGap: gap })}
-            />
+          <div className="relative shrink-0 text-black" style={{ width: PAGE.width, height: totalPaperHeight }}>
+            {/* A4 Sheet Backgrounds */}
+            {Array.from({ length: pageCount }).map((_, p) => (
+              <div
+                key={`page-${p}`}
+                className="absolute left-0 right-0 bg-white rounded shadow-2xl pointer-events-none"
+                style={{ top: p * (PAGE.height + PAGE.gap), height: PAGE.height }}
+              >
+                <span className="absolute bottom-2.5 right-6 text-[10px] font-mono text-slate-400 select-none">
+                  A4 · Página {p + 1} de {pageCount}
+                </span>
+              </div>
+            ))}
+
+            {/* Score Content Overlaid Across A4 Pages */}
+            <div className="relative z-10" style={{ padding: PAGE.padding }}>
+              <div style={{ height: PAGE.titleH }} className="flex flex-col justify-start">
+                <input
+                  value={score.title}
+                  onChange={e => onChange({ ...score, title: e.target.value })}
+                  placeholder="Título de la tablatura (opcional)"
+                  className="w-full text-xl font-bold outline-none bg-transparent placeholder-slate-300 leading-tight"
+                  style={{ fontFamily: "'Times New Roman', serif" }}
+                />
+                <input
+                  value={score.subtitle || ''}
+                  onChange={e => onChange({ ...score, subtitle: e.target.value })}
+                  placeholder="Autor / subtítulo / notas (opcional)"
+                  className="w-full text-xs text-slate-500 outline-none bg-transparent placeholder-slate-300 mt-1"
+                />
+              </div>
+              <TabStaff
+                score={score}
+                width={TAB_WIDTH}
+                editable
+                paginate
+                cursor={cur}
+                onCursorChange={setCursor}
+                playbackCursor={playbackCursor}
+                onStaffGapChange={gap => onChange({ ...score, staffGap: gap })}
+              />
+            </div>
           </div>
         </div>
       </div>

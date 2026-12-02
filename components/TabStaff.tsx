@@ -20,6 +20,7 @@ interface TabStaffProps {
   onCursorChange?: (c: TabCursor) => void;
   playbackCursor?: { m: number; slot: number } | null;
   onStaffGapChange?: (gap: number) => void;
+  paginate?: boolean;
 }
 
 const SANS = "'Inter', sans-serif";
@@ -157,10 +158,10 @@ const ChordMark: React.FC<{ chord: TabChordDiagram; cx: number; staffTop: number
   );
 };
 
-export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = false, cursor, onCursorChange, playbackCursor, onStaffGapChange }) => {
+export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = false, cursor, onCursorChange, playbackCursor, onStaffGapChange, paginate = false }) => {
   const layout = layoutScore(score, width, editable);
   const { lineGap, staffH, topMargin } = LAYOUT;
-  const { systems: metrics, height } = systemMetrics(score);
+  const { systems: metrics, height } = systemMetrics(score, width, paginate);
   const sysStaffTop = (si: number) => metrics[si].top + metrics[si].extra + topMargin;
   const lastIndex = score.measures.length - 1;
   const tuningId = score.tuningId || 'standard';

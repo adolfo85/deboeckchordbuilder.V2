@@ -242,30 +242,72 @@ export const KEY_SIGNATURES: KeySigDef[] = [
 export const getKeySig = (id = 'C'): KeySigDef =>
   KEY_SIGNATURES.find(k => k.id.toLowerCase() === id.toLowerCase()) || KEY_SIGNATURES[0];
 
+interface MeasureMeta {
+  index: number;
+  k: number;
+  showTS: boolean;
+  showTempo: boolean;
+  showKeySig: boolean;
+  keySig: string;
+  keySigW: number;
+  lead: number;
+  naturals: number[];
+  sum: number;
+}
+
+/** Layout metrics of one measure when placed at position `k` of its system. */
+const measureMeta = (score: TabScore, index: number, k: number, editable: boolean): MeasureMeta => {
+  const m = score.measures[index];
+  const prev = index > 0 ? score.measures[index - 1] : null;
+  const keySig = m.keySig || score.keySig || 'C';
+  const prevKeySig = prev ? (prev.keySig || score.keySig || 'C') : null;
+  const keyDef = getKeySig(keySig);
+  const showKeySig = (k === 0 && keyDef.count > 0) || (prevKeySig !== null && prevKeySig !== keySig);
+  const keySigW = showKeySig ? Math.max(keyDef.count, prevKeySig ? getKeySig(prevKeySig).count : 0) * 8 + 6 : 0;
+  const showTS = !prev || prev.timeSig.num !== m.timeSig.num || prev.timeSig.den !== m.timeSig.den;
+  const showTempo = !prev || prev.tempo !== m.tempo;
+  const lead = (k === 0 ? LAYOUT.clefW : 0) + (score.showStandardNotation ? keySigW : 0) + (showTS ? LAYOUT.sigW : 0) + (m.repeatStart ? 10 : 0) + 10;
+  const naturals = m.events.map(e => 26 + Math.sqrt(eventUnits(e)) * 8);
+  if (editable) naturals.push(LAYOUT.appendW);
+  const sum = naturals.length ? naturals.reduce((a, b) => a + b, 0) : 60;
+  return { index, k, showTS, showTempo, showKeySig, keySig, keySigW, lead, naturals, sum };
+};
+
+/** Narrowest acceptable horizontal compression of a measure before it is pushed to the next system. */
+const MIN_FIT_SCALE = 0.5;
+
+/**
+ * Splits the measures into systems automatically: `measuresPerSystem` is the maximum, but a system
+ * is closed earlier when the next measure would not fit the page width.
+ */
+export const systemRanges = (score: TabScore, width: number): { start: number; end: number }[] => {
+  const per = Math.max(1, score.measuresPerSystem);
+  const ranges: { start: number; end: number }[] = [];
+  let start = 0;
+  while (start < score.measures.length) {
+    let end = start;
+    let total = 0;
+    while (end < score.measures.length && end - start < per) {
+      const meta = measureMeta(score, end, end - start, true);
+      const w = meta.lead + 10 + meta.sum * MIN_FIT_SCALE;
+      if (end > start && total + w > width) break;
+      total += w;
+      end++;
+    }
+    ranges.push({ start, end });
+    start = end;
+  }
+  return ranges;
+};
+
 export const layoutScore = (score: TabScore, width: number, editable: boolean): SystemLayout[] => {
   const per = Math.max(1, score.measuresPerSystem);
   const systems: SystemLayout[] = [];
 
-  for (let start = 0; start < score.measures.length; start += per) {
-    const chunk = score.measures.slice(start, start + per);
-    const isFull = chunk.length === per;
-
-    const infos = chunk.map((m, k) => {
-      const index = start + k;
-      const prev = index > 0 ? score.measures[index - 1] : null;
-      const keySig = m.keySig || score.keySig || 'C';
-      const prevKeySig = prev ? (prev.keySig || score.keySig || 'C') : null;
-      const keyDef = getKeySig(keySig);
-      const showKeySig = (k === 0 && keyDef.count > 0) || (prevKeySig !== null && prevKeySig !== keySig);
-      const keySigW = showKeySig ? Math.max(keyDef.count, prevKeySig ? getKeySig(prevKeySig).count : 0) * 8 + 6 : 0;
-      const showTS = !prev || prev.timeSig.num !== m.timeSig.num || prev.timeSig.den !== m.timeSig.den;
-      const showTempo = !prev || prev.tempo !== m.tempo;
-      const lead = (k === 0 ? LAYOUT.clefW : 0) + (score.showStandardNotation ? keySigW : 0) + (showTS ? LAYOUT.sigW : 0) + (m.repeatStart ? 10 : 0) + 10;
-      const naturals = m.events.map(e => 26 + Math.sqrt(eventUnits(e)) * 8);
-      if (editable) naturals.push(LAYOUT.appendW);
-      const sum = naturals.length ? naturals.reduce((a, b) => a + b, 0) : 60;
-      return { index, k, showTS, showTempo, showKeySig, keySig, keySigW, lead, naturals, sum };
-    });
+  systemRanges(score, width).forEach(({ start, end }) => {
+    const chunkLen = end - start;
+    const isFull = chunkLen === per || end < score.measures.length;
+    const infos = Array.from({ length: chunkLen }, (_, k) => measureMeta(score, start + k, k, editable));
 
     const fixed = infos.reduce((a, i) => a + i.lead + 10, 0);
     const sumN = infos.reduce((a, i) => a + i.sum, 0);
@@ -299,7 +341,7 @@ export const layoutScore = (score: TabScore, width: number, editable: boolean): 
       return ml;
     });
     systems.push({ measures });
-  }
+  });
   return systems;
 };
 
@@ -384,21 +426,42 @@ export const fretToNotationPitch = (
   return { totalStep, accidental: renderAcc };
 };
 
-/** Vertical position of each system; systems with chords, techniques, fingerings, pick strokes, sections, or standard notation above the staff are taller. */
-export const systemMetrics = (score: TabScore): { systems: { top: number; extra: number; hasDiagram: boolean; hasPickOrFingering: boolean }[]; height: number } => {
-  const per = Math.max(1, score.measuresPerSystem);
+/** A4 page geometry used by the editor (px, same width as the paper). */
+export const PAGE = {
+  width: TAB_WIDTH + 48,
+  height: Math.round((TAB_WIDTH + 48) * 1.4142), // A4 ratio
+  padding: 24,
+  gap: 28,       // visual gap between consecutive pages
+  titleH: 66,    // title + subtitle block on the first page
+};
+
+export interface SystemMetric { top: number; extra: number; hasDiagram: boolean; hasPickOrFingering: boolean; page: number; }
+
+/**
+ * Vertical position of each system; systems with chords, techniques, fingerings, pick strokes, sections,
+ * or standard notation above the staff are taller. With `paginate`, systems that do not fit in the
+ * remaining space of an A4 page flow onto the next page.
+ */
+export const systemMetrics = (score: TabScore, width = TAB_WIDTH, paginate = false): { systems: SystemMetric[]; height: number; pageCount: number } => {
   const staffGap = score.staffGap ?? DEFAULT_STAFF_GAP;
   const notationExtra = score.showStandardNotation ? staffGap + 32 + 20 : 0;
   const showFing = score.showFingerings !== false;
-  const systems: { top: number; extra: number; hasDiagram: boolean; hasPickOrFingering: boolean }[] = [];
+  const contentH = PAGE.height - PAGE.padding * 2;
+  const pageSpan = PAGE.height + PAGE.gap;
+  // SVG-space y where the content of page p starts / ends
+  const pageStartY = (p: number) => (p === 0 ? 0 : p * pageSpan - PAGE.titleH);
+  const pageEndY = (p: number) => (p === 0 ? contentH - PAGE.titleH : pageStartY(p) + contentH);
+
+  const systems: SystemMetric[] = [];
   let top = 0;
-  for (let start = 0; start < score.measures.length; start += per) {
+  let page = 0;
+  systemRanges(score, width).forEach(({ start, end }) => {
     let extra = notationExtra;
     let hasDiagram = false;
     let hasTopMarks = false;
     let hasPickOrFingering = false;
     let maxFingerStack = 0;
-    score.measures.slice(start, start + per).forEach(m => {
+    score.measures.slice(start, end).forEach(m => {
       if (m.section || m.ending) hasTopMarks = true;
       m.events.forEach(e => {
         if (e.palmMute || e.letRing || e.bends?.some(Boolean) || e.vibrato?.some(Boolean)) hasTopMarks = true;
@@ -424,10 +487,19 @@ export const systemMetrics = (score: TabScore): { systems: { top: number; extra:
         extra = Math.max(extra, 18);
       }
     }
-    systems.push({ top, extra, hasDiagram, hasPickOrFingering });
-    top += LAYOUT.stride + extra;
-  }
-  return { systems, height: Math.max(top, LAYOUT.stride) };
+    const h = LAYOUT.stride + extra;
+    if (paginate && top > pageStartY(page) + 0.5 && top + h > pageEndY(page)) {
+      page++;
+      top = pageStartY(page);
+    }
+    systems.push({ top, extra, hasDiagram, hasPickOrFingering, page });
+    top += h;
+  });
+  const pageCount = paginate ? page + 1 : 1;
+  const height = paginate
+    ? pageStartY(page) + (page === 0 ? contentH - PAGE.titleH : contentH)
+    : Math.max(top, LAYOUT.stride);
+  return { systems, height, pageCount };
 };
 
 export const tabHeight = (score: TabScore): number => systemMetrics(score).height;
@@ -626,7 +698,6 @@ export const fillMeasureWithRests = (score: TabScore, mi: number): TabScore => {
 /** Exports the entire TabScore to clean, readable ASCII tablature. */
 export const exportScoreToAsciiTab = (score: TabScore): string => {
   const labels = getTuningStringLabels(score.tuningId);
-  const per = Math.max(1, score.measuresPerSystem);
   const lines: string[] = [];
   if (score.title) lines.push(score.title);
   if (score.subtitle) lines.push(score.subtitle);
@@ -634,8 +705,8 @@ export const exportScoreToAsciiTab = (score: TabScore): string => {
   lines.push(`Afinación: ${tuningDef.name} | Tempo: ${score.measures[0]?.tempo ?? 120} BPM`);
   lines.push('');
 
-  for (let start = 0; start < score.measures.length; start += per) {
-    const chunk = score.measures.slice(start, start + per);
+  systemRanges(score, TAB_WIDTH).forEach(({ start, end }) => {
+    const chunk = score.measures.slice(start, end);
     const chordRow: string[] = [];
     const stringRows: string[][] = Array.from({ length: STRING_COUNT }, (_, s) => [
       `${labels[STRING_COUNT - 1 - s].padEnd(2, ' ')}|`,
@@ -687,6 +758,6 @@ export const exportScoreToAsciiTab = (score: TabScore): string => {
     if (chordRow.length) lines.push(chordRow.join(''));
     stringRows.forEach(r => lines.push(r.join('')));
     lines.push('');
-  }
+  });
   return lines.join('\n');
 };
