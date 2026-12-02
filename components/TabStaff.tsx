@@ -320,8 +320,8 @@ export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = fal
             {/* Left barline connecting staves */}
             <line x1={0.5} y1={hasNotation ? notTop : staffTop} x2={0.5} y2={staffBottom} stroke="#000" strokeWidth={hasNotation ? 2 : 1.5} />
 
-            {/* Interactive Staff Separation Handle between standard notation and tablatura */}
-            {editable && hasNotation && onStaffGapChange && (
+            {/* Interactive Staff Separation Handle between standard notation and tablatura (first system) */}
+            {si === 0 && editable && hasNotation && onStaffGapChange && (
               <g>
                 <line
                   x1={0} y1={sepY} x2={x1} y2={sepY}
@@ -832,13 +832,14 @@ export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = fal
                                   if (f !== null && ev.frets[s] !== null) items.push({ s, val: f });
                                 });
                                 if (!items.length) return null;
+                                const fingBaseY = hasBend ? staffTop - 24 : staffTop - 16;
                                 // Stack from lowest string (bottom) to highest string (top)
                                 return items.map((item, idx) => (
                                   <FingeringGlyph
                                     key={`fg-${ev.id}-${item.s}`}
                                     value={item.val}
                                     x={cx}
-                                    y={staffTop - 16 - idx * 13}
+                                    y={fingBaseY - idx * 13}
                                   />
                                 ));
                               })()}
@@ -848,7 +849,8 @@ export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = fal
                                 const fingCount = score.showFingerings !== false && ev.fingerings
                                   ? ev.fingerings.filter((f, s) => f !== null && ev.frets[s] !== null).length
                                   : 0;
-                                const py = fingCount > 0 ? staffTop - 16 - fingCount * 13 - 3 : staffTop - 27;
+                                const fingBaseY = hasBend ? staffTop - 24 : staffTop - 16;
+                                const py = fingCount > 0 ? fingBaseY - fingCount * 13 - 3 : (hasBend ? staffTop - 32 : staffTop - 27);
                                 return <PickStrokeGlyph type={ev.pickStroke} x={cx} y={py} />;
                               })()}
 
@@ -1000,7 +1002,7 @@ export const TabStaff: React.FC<TabStaffProps> = ({ score, width, editable = fal
                         x={ml.slots[playbackCursor.slot].cx - 2}
                         y={(hasNotation ? notTop : staffTop) - 4}
                         width={4}
-                        height={(hasNotation ? staffH + 58 : staffH) + 38}
+                        height={(hasNotation ? (staffBottom - notTop) : staffH) + 38}
                         fill="#f59e0b"
                         rx={2}
                         opacity={0.9}

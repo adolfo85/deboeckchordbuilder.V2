@@ -44,7 +44,13 @@ export const getNoteAtPosition = (stringIndex: number, fret: number, tuningId: s
   };
 };
 
-export const calculateInterval = (rootAbsolute: number, targetAbsolute: number, useFlats: boolean = false, specificAccidental?: 'b' | '#'): IntervalInfo => {
+export const calculateInterval = (
+  rootAbsolute: number,
+  targetAbsolute: number,
+  useFlats: boolean = false,
+  specificAccidental?: 'b' | '#',
+  options?: { hasMajor3?: boolean }
+): IntervalInfo => {
   const diff = targetAbsolute - rootAbsolute;
   let semitones = diff % 12;
   if (semitones < 0) semitones += 12;
@@ -61,7 +67,11 @@ export const calculateInterval = (rootAbsolute: number, targetAbsolute: number, 
     case 3: name = "b3"; break;
     case 4: name = "3"; break;
     case 5: name = isCompound ? "11" : "4"; break;
-    case 6: name = effectiveFlats ? "b5" : "#11"; break;
+    case 6:
+      if (specificAccidental === '#') name = "#11";
+      else if (effectiveFlats) name = "b5";
+      else name = isCompound ? "#11" : "b5";
+      break;
     case 7: name = "5"; break;
     case 8: name = effectiveFlats ? "b13" : "#5"; break;
     case 9: name = isCompound ? "13" : "6"; break;
@@ -69,7 +79,9 @@ export const calculateInterval = (rootAbsolute: number, targetAbsolute: number, 
     case 11: name = "7"; break;
   }
 
-  if (semitones === 3 && !effectiveFlats && isCompound) name = "#9";
+  if (semitones === 3 && (options?.hasMajor3 || (specificAccidental === '#' && options?.hasMajor3 !== false && isCompound))) {
+    name = "#9";
+  }
 
   return { name, semitones, quality: "" };
 };
@@ -81,22 +93,27 @@ export const getEnharmonicSuggestion = (root: NoteData, notes: NoteData[], useFl
 
 /**
  * Advanced Chord Detection Logic
- * Handles 9, 11, 13 extensions and alterations.
+ * Handles triads, 6/9, 7/9/11/13 extensions, sus2/sus4, alterations, and slash inversions.
  */
-export const detectChordName = (root: NoteData, notes: NoteData[], useFlats: boolean = false): string | null => {
+export const detectChordName = (root: NoteData | null | undefined, notes: NoteData[], useFlats: boolean = false): string | null => {
   if (notes.length < 1) return null;
-  if (notes.length === 1) return getNoteDisplay(root.note, useFlats, root.accidental);
+  const sortedByPitch = [...notes].sort((a, b) =>
+    a.absoluteSemitone !== b.absoluteSemitone
+      ? a.absoluteSemitone - b.absoluteSemitone
+      : a.stringIndex - b.stringIndex
+  );
+  const effRoot = root || sortedByPitch[0];
+  if (notes.length === 1) return getNoteDisplay(effRoot.note, useFlats, effRoot.accidental);
 
   const intervals = new Set<number>();
   notes.forEach(n => {
-    let diff = (n.absoluteSemitone - root.absoluteSemitone) % 12;
+    let diff = (n.absoluteSemitone - effRoot.absoluteSemitone) % 12;
     if (diff < 0) diff += 12;
     if (diff !== 0) intervals.add(diff);
   });
 
   const has = (i: number) => intervals.has(i);
 
-  // Intervals
   const hasb2 = has(1);
   const has2 = has(2);
   const hasb3 = has(3);
@@ -109,15 +126,11 @@ export const detectChordName = (root: NoteData, notes: NoteData[], useFlats: boo
   const hasb7 = has(10);
   const has7 = has(11);
 
-  let rootName = getNoteDisplay(root.note, useFlats, root.accidental);
-  let quality = "";
-  let extension = "";
-  let alterations = "";
+  const rootName = getNoteDisplay(effRoot.note, useFlats, effRoot.accidental);
 
-  // Helper to check if a specific interval should be treated as flat based on note accidental
   const isIntervalFlat = (semitone: number, defaultFlats: boolean) => {
     const note = notes.find(n => {
-      let diff = (n.absoluteSemitone - root.absoluteSemitone) % 12;
+      let diff = (n.absoluteSemitone - effRoot.absoluteSemitone) % 12;
       if (diff < 0) diff += 12;
       return diff === semitone;
     });
@@ -128,107 +141,125 @@ export const detectChordName = (root: NoteData, notes: NoteData[], useFlats: boo
 
   const treatSharp5AsFlat13 = hasSharp5 ? isIntervalFlat(8, useFlats) : false;
 
-  // Quality
-  let isMajor = has3;
-  let isMinor = hasb3 && !has3;
-  if (has3 && hasb3) { isMajor = true; isMinor = false; } // Hendrix #9
+  const isMajor = has3;
+  const isMinor = hasb3 && !has3;
+  const isDim = hasb3 && !has3 && hasb5 && !has5;
+  const isAug = has3 && hasSharp5 && !has5;
+  const isSus4 = !has3 && !hasb3 && has4;
+  const isSus2 = !has3 && !hasb3 && !has4 && has2;
+  const isPower = has5 && !has3 && !hasb3 && !has2 && !has4 && !has6 && !hasb7 && !has7 && !hasb5 && !hasSharp5 && !hasb2;
+  const noThirdWithFifth = has5 && !has3 && !hasb3 && !has2 && !has4;
 
-  let isDim = hasb3 && hasb5 && !has5;
-  let isAug = has3 && hasSharp5 && !has5;
-  let isSus4 = !has3 && !hasb3 && has4;
-  let isSus2 = !has3 && !hasb3 && has2;
-  let isPower = has5 && !has3 && !hasb3 && !has2 && !has4;
+  let quality = "";
+  let extension = "";
+  const altList: string[] = [];
 
-  if (isPower) quality = "5";
-  else if (isAug) {
-    if (treatSharp5AsFlat13 && hasb7) quality = "7"; // Treat as 7(b13) if flats are preferred and it has a b7
-    else quality = "aug";
-  }
-  else if (isDim) {
-    if (has6) quality = "dim7";
-    else if (hasb7) quality = "m7b5";
-    else quality = "dim";
-  } else if (isMinor) quality = "m";
-  else if (isSus4) quality = "sus4";
-  else if (isSus2) quality = "sus2";
-  else quality = ""; // Major implied
+  if (isPower) {
+    quality = "5";
+  } else if (isDim) {
+    if (has7) {
+      quality = has6 ? "dim7(Maj7)" : "dim(Maj7)";
+    } else if (has6) {
+      quality = "dim7";
+    } else if (hasb7) {
+      quality = has2 ? "m9" : has4 ? "m11" : "m7b5";
+      if (has2 || has4) altList.push("b5");
+    } else {
+      quality = "dim";
+    }
+  } else if (isAug) {
+    if (has7) {
+      quality = has2 ? "Maj9" : "Maj7";
+      altList.push("#5");
+    } else if (hasb7) {
+      if (treatSharp5AsFlat13) {
+        quality = has2 ? "9" : "7";
+        altList.push("b13");
+      } else if (has2 || has4 || hasb2 || hasb5) {
+        quality = has4 ? "11" : has2 ? "9" : "7";
+        altList.push("#5");
+      } else {
+        quality = "+7";
+      }
+    } else {
+      quality = "aug";
+      if (has2) extension = "(add9)";
+    }
+  } else if (isSus4) {
+    if (has7) {
+      quality = has2 ? "Maj9sus4" : "Maj7sus4";
+    } else if (hasb7) {
+      quality = has2 ? "9sus4" : "7sus4";
+    } else if (has6) {
+      quality = "6sus4";
+    } else {
+      quality = has2 ? "sus4(add9)" : "sus4";
+    }
+  } else if (isSus2) {
+    if (has7) {
+      quality = "Maj7sus2";
+    } else if (hasb7) {
+      quality = "7sus2";
+    } else if (has6) {
+      quality = "6sus2";
+    } else {
+      quality = "sus2";
+    }
+  } else {
+    quality = isMinor ? "m" : "";
 
-  // 7th
-  if (has7) {
-    if (quality === "m") extension = "Maj7";
-    else if (quality === "") extension = "Maj7";
-    else if (quality === "aug") extension = "Maj7";
-    else if (quality === "sus4") extension = "Maj7";
-  } else if (hasb7) {
-    if (quality === "m") extension = "7";
-    else if (quality === "") extension = "7";
-    else if (quality === "sus4") { quality = "7sus4"; }
-    else if (quality === "aug") { quality = "+7"; }
-    // Note: if quality was set to "7" above for aug+flats, extension is already implied as 7.
-    else if (quality === "7") { /* do nothing, already set */ }
-  } else if (has6 && !isDim) {
-    extension = "6";
-    if (has2) extension = "6/9";
-  }
+    if (has7) {
+      extension = "Maj7";
+      if (has6) extension = "Maj13";
+      else if (has4) extension = "Maj11";
+      else if (has2) extension = "Maj9";
+    } else if (hasb7) {
+      extension = "7";
+      if (has6) extension = "13";
+      else if (has4) extension = "11";
+      else if (has2) extension = "9";
+    } else if (has6) {
+      extension = has2 ? "6/9" : "6";
+      if (has4) altList.push("add11");
+    } else {
+      if (has2 && has4) extension = "(add9,add11)";
+      else if (has2) extension = isMinor ? "(add9)" : "add9";
+      else if (has4) extension = isMinor ? "(add11)" : "add11";
+    }
 
-  // 9th (Replaces 7)
-  if (has2 && !isSus2 && !extension.includes("6/9")) {
-    if (extension === "7") extension = "9";
-    else if (extension === "Maj7") extension = "Maj9";
-    else if (extension === "m7") extension = "m9";
-    else if (extension === "") extension = "add9";
-    else if (extension === "m") extension = "m(add9)";
-
-    if (quality === "7" && extension === "") {
-      quality = ""; extension = "9";
+    if (noThirdWithFifth && (has7 || hasb7)) {
+      altList.push("no3");
     }
   }
 
-  // 11th 
-  if (has4 && !isSus4) {
-    if (extension === "9" || extension === "7") extension = "11";
-    else if (extension === "m9" || extension === "m7") extension = "m11";
-    else if (extension === "Maj9" || extension === "Maj7") extension = "Maj11";
-    else if (extension === "") extension = "add11";
+  // Alterations (deduplicated)
+  const pushAlt = (a: string) => {
+    if (!altList.includes(a)) altList.push(a);
+  };
+
+  if (hasb5 && !isDim) {
+    if (has5) pushAlt("#11");
+    else if (isIntervalFlat(6, useFlats)) pushAlt("b5");
+    else if (has7 || hasb7 || has2) pushAlt("#11");
+    else pushAlt("b5");
   }
 
-  // 13th
-  if (has6 && !isDim && !extension.includes("6")) {
-    if (extension.includes("7") || extension.includes("9") || extension.includes("11")) {
-      if (extension.includes("Maj")) extension = "Maj13";
-      else if (extension.includes("m")) extension = "m13";
-      else extension = "13";
-    }
-  }
-
-  // Alterations
-  if (hasb5 && !isDim && quality !== "m7b5") {
-    if (extension.includes("7") || extension.includes("9")) alterations += "#11";
-    else alterations += "b5";
-  }
+  if (hasb2) pushAlt("b9");
+  if (hasb3 && isMajor) pushAlt("#9");
 
   if (hasSharp5 && !isAug) {
-    if (hasb7 && !extension.includes("13")) {
-      if (treatSharp5AsFlat13) alterations += "(b13)";
-      else alterations += "#5";
-    }
+    if (treatSharp5AsFlat13) pushAlt("b13");
+    else pushAlt("#5");
   }
 
-  if (hasb2) alterations += "b9";
+  const alterations = altList.length > 0 ? `(${altList.join(",")})` : "";
 
-  if (hasb3 && has3 && hasb7) alterations += "#9";
+  const lowest = sortedByPitch[0];
+  const bassPc = ((lowest.absoluteSemitone % 12) + 12) % 12;
+  const rootPc = ((effRoot.absoluteSemitone % 12) + 12) % 12;
+  const slash = bassPc !== rootPc ? `/${getNoteDisplay(lowest.note, useFlats, lowest.accidental)}` : "";
 
-  if (hasSharp5 && quality !== "aug" && quality !== "+7") {
-    if (treatSharp5AsFlat13 && quality === "7") {
-      if (!alterations.includes("b13")) alterations += "(b13)";
-    } else if (extension && !alterations.includes("#5") && !treatSharp5AsFlat13) {
-      alterations += "#5";
-    }
-  }
-
-  if (quality === "m" && extension.startsWith("m")) quality = "";
-
-  return `${rootName}${quality}${extension}${alterations}`;
+  return `${rootName}${quality}${extension}${alterations}${slash}`;
 };
 
 export const getGenericChordName = (chordName: string): string => {
@@ -322,13 +353,13 @@ export const getScaleNotes = (rootAbsolute: number, scaleType: string): number[]
 };
 
 export const getScaleNoteName = (rootNote: NoteData, noteAbsolute: number, scaleType: string, useFlatsOverride?: boolean): string => {
-  const rootName = rootNote.note;
+  const rootDisplay = getNoteDisplay(rootNote.note, rootNote.accidental === 'b', rootNote.accidental);
   const useFlats = useFlatsOverride !== undefined
     ? useFlatsOverride
-    : (rootNote.accidental === 'b' || ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb'].includes(rootName) || (rootName === 'C' && scaleType.includes('minor')));
+    : (rootNote.accidental === 'b' || ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb'].includes(rootDisplay) || (rootDisplay === 'C' && scaleType.includes('minor')));
 
-  const noteIndex = noteAbsolute % 12;
+  const noteIndex = ((noteAbsolute % 12) + 12) % 12;
   const noteName = NOTES[noteIndex];
 
-  return getNoteDisplay(noteName, useFlats, useFlatsOverride !== undefined ? (useFlatsOverride ? 'b' : '#') : rootNote.accidental);
+  return getNoteDisplay(noteName, useFlats);
 };

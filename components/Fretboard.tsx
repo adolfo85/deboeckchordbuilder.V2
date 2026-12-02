@@ -16,6 +16,7 @@ interface FretboardProps {
   startFret: number;
   fretCount: number;
   showGhostNotes: boolean;
+  interactiveNoteClick?: boolean;
 }
 
 export const Fretboard: React.FC<FretboardProps> = ({
@@ -31,7 +32,8 @@ export const Fretboard: React.FC<FretboardProps> = ({
   fretCount,
   showGhostNotes,
   showFretNumbers,
-  showInlays
+  showInlays,
+  interactiveNoteClick = false
 }) => {
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -39,6 +41,10 @@ export const Fretboard: React.FC<FretboardProps> = ({
   const getNoteAt = (stringIdx: number, fret: number) => {
     return selectedNotes.find(n => n.stringIndex === stringIdx && n.fretNumber === fret);
   };
+
+  const hasMajor3 = rootNote
+    ? selectedNotes.some(n => (((n.absoluteSemitone - rootNote.absoluteSemitone) % 12) + 12) % 12 === 4)
+    : false;
 
   const INLAYS = [3, 5, 7, 9, 12, 15, 17, 19, 21, 24];
 
@@ -74,7 +80,7 @@ export const Fretboard: React.FC<FretboardProps> = ({
             {visualStrings.map((stringIdx) => {
               const noteData = getNoteAt(stringIdx, 0);
               const rawNoteInfo = getNoteAtPosition(stringIdx, 0, tuning.id);
-              const stringName = getNoteDisplay(rawNoteInfo.note, useFlats);
+              const stringName = getNoteDisplay(rawNoteInfo.note, useFlats, noteData?.accidental);
 
               let label = stringName;
               let noteClass = "bg-white text-slate-700 border-2 border-slate-300 hover:bg-slate-50 w-8 h-8 shadow-sm";
@@ -88,7 +94,7 @@ export const Fretboard: React.FC<FretboardProps> = ({
                   label = noteDisplayMode === 'intervals' ? "F" : stringName;
                   noteClass = getNoteClasses(true);
                 } else if (rootNote) {
-                  const interval = calculateInterval(rootNote.absoluteSemitone, noteData.absoluteSemitone, useFlats, noteData.accidental);
+                  const interval = calculateInterval(rootNote.absoluteSemitone, noteData.absoluteSemitone, useFlats, noteData.accidental, { hasMajor3 });
                   label = noteDisplayMode === 'intervals' ? interval.name : stringName;
                   noteClass = getNoteClasses(false);
                 } else {
@@ -98,7 +104,22 @@ export const Fretboard: React.FC<FretboardProps> = ({
 
               return (
                 <div key={`nut-${stringIdx}`} className="h-1/6 flex items-center justify-end w-16 -ml-16 pr-5 relative z-50 cursor-pointer group" onClick={() => onToggleNote(stringIdx, 0)}>
-                  <div className={`rounded-full flex items-center justify-center font-bold transition-all duration-200 ${noteClass} ${sizeClass}`} onClick={(e) => { if (noteData) { e.stopPropagation(); onNoteClick(noteData); } }}>{noteData ? label : stringName}</div>
+                  <div
+                    className={`rounded-full flex items-center justify-center font-bold transition-all duration-200 ${noteClass} ${sizeClass}`}
+                    title={noteData ? "Clic: quitar nota · Clic derecho: alternar ♯/♭" : "Agregar cuerda al aire"}
+                    onClick={(e) => {
+                      if (!noteData) return;
+                      if (interactiveNoteClick) { e.stopPropagation(); onNoteClick(noteData); }
+                    }}
+                    onContextMenu={(e) => {
+                      if (!noteData) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onNoteClick(noteData);
+                    }}
+                  >
+                    {noteData ? label : stringName}
+                  </div>
                 </div>
               );
             })}
@@ -128,7 +149,7 @@ export const Fretboard: React.FC<FretboardProps> = ({
                         displayLabel = noteDisplayMode === 'intervals' ? "F" : getNoteDisplay(noteData.note, useFlats, noteData.accidental);
                         noteClass = getNoteClasses(true);
                       } else if (rootNote) {
-                        const interval = calculateInterval(rootNote.absoluteSemitone, noteData.absoluteSemitone, useFlats, noteData.accidental);
+                        const interval = calculateInterval(rootNote.absoluteSemitone, noteData.absoluteSemitone, useFlats, noteData.accidental, { hasMajor3 });
                         displayLabel = noteDisplayMode === 'intervals' ? interval.name : getNoteDisplay(noteData.note, useFlats, noteData.accidental);
                         noteClass = getNoteClasses(false);
                       } else {
@@ -140,7 +161,22 @@ export const Fretboard: React.FC<FretboardProps> = ({
                     return (
                       <div key={`s${stringIdx}-f${fretNum}`} className="flex-1 w-full relative cursor-pointer group flex items-center justify-center z-10" onClick={() => onToggleNote(stringIdx, fretNum)}>
                         <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-1 pointer-events-none z-0 flex items-center"><div className={`w-full bg-[#94a3b8] shadow-sm`} style={{ height: `${thickness}px`, opacity: 0.6 }}></div></div>
-                        {noteData && <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full flex items-center justify-center font-bold transition-all duration-150 animate-in zoom-in ${noteClass} ${sizeClass}`} onClick={(e) => { e.stopPropagation(); onNoteClick(noteData); }}>{displayLabel}</div>}
+                        {noteData && (
+                          <div
+                            className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full flex items-center justify-center font-bold transition-all duration-150 animate-in zoom-in ${noteClass} ${sizeClass}`}
+                            title="Clic: quitar nota · Clic derecho: alternar ♯/♭"
+                            onClick={(e) => {
+                              if (interactiveNoteClick) { e.stopPropagation(); onNoteClick(noteData); }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onNoteClick(noteData);
+                            }}
+                          >
+                            {displayLabel}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

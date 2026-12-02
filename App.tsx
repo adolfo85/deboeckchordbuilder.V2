@@ -30,7 +30,7 @@ const ManualModal = ({ onClose }: { onClose: () => void }) => (
                             <h4 className="font-bold text-slate-800 mb-2">Interacción con el Diapasón</h4>
                             <ul className="space-y-2 list-disc pl-5 text-sm">
                                 <li><strong>Click:</strong> Agrega o quita notas.</li>
-                                <li><strong>Doble Click:</strong> Cambia la alteración (Sostenido <span className="font-mono">#</span> ↔ Bemol <span className="font-mono">b</span>).</li>
+                                <li><strong>Click derecho (o botón Enarmonía):</strong> Cambia la alteración (Sostenido <span className="font-mono">#</span> ↔ Bemol <span className="font-mono">b</span>).</li>
                                 <li><strong>Arrastrar:</strong> Desplaza la vista del diapasón si es necesario.</li>
                             </ul>
                         </div>
@@ -105,11 +105,13 @@ const ManualModal = ({ onClose }: { onClose: () => void }) => (
 );
 
 const App: React.FC = () => {
-    const tuning = TUNINGS['standard'];
+    const [chordTuningId, setChordTuningId] = useState<string>('standard');
+    const tuning = TUNINGS[chordTuningId] || TUNINGS['standard'];
     const [showManual, setShowManual] = useState<boolean>(false);
     const [selectedNotes, setSelectedNotes] = useState<NoteData[]>([]);
     const [rootNote, setRootNote] = useState<NoteData | null>(null);
     const [setRootMode, setSetRootMode] = useState<boolean>(false);
+    const [enharmonicMode, setEnharmonicMode] = useState<boolean>(false);
     const [noteDisplayMode, setNoteDisplayMode] = useState<'intervals' | 'notes'>('intervals');
     const [useFlats, setUseFlats] = useState<boolean>(false);
     const [fretCount, setFretCount] = useState<number>(16);
@@ -149,7 +151,7 @@ const App: React.FC = () => {
     };
 
     const handleToggleNote = useCallback((stringIndex: number, fret: number) => {
-        const noteInfo = getNoteAtPosition(stringIndex, fret, 'standard');
+        const noteInfo = getNoteAtPosition(stringIndex, fret, chordTuningId);
         const newNote: NoteData = { stringIndex, fretNumber: fret, note: noteInfo.note, absoluteSemitone: noteInfo.absolute, octave: noteInfo.octave, isRoot: false, accidental: useFlats ? 'b' : '#' };
         if (setRootMode) {
             const exists = selectedNotes.find(n => n.stringIndex === stringIndex && n.fretNumber === fret);
@@ -160,12 +162,15 @@ const App: React.FC = () => {
         const exists = selectedNotes.find(n => n.stringIndex === stringIndex && n.fretNumber === fret);
         if (exists) {
             const remaining = selectedNotes.filter(n => n !== exists); setSelectedNotes(remaining);
-            if (rootNote && exists.stringIndex === rootNote.stringIndex && exists.fretNumber === rootNote.fretNumber) setRootNote(null);
+            if (rootNote && exists.stringIndex === rootNote.stringIndex && exists.fretNumber === rootNote.fretNumber) {
+                const nextLowest = remaining.length ? [...remaining].sort((a, b) => a.absoluteSemitone - b.absoluteSemitone)[0] : null;
+                setRootNote(nextLowest);
+            }
         } else {
             const others = selectedNotes.filter(n => n.stringIndex !== stringIndex); const nextNotes = [...others, newNote]; setSelectedNotes(nextNotes);
             if (nextNotes.length === 1 && !rootNote) setRootNote(newNote);
         }
-    }, [selectedNotes, rootNote, setSetRootMode, useFlats]);
+    }, [selectedNotes, rootNote, setSetRootMode, useFlats, chordTuningId]);
 
     const handleNoteClick = (note: NoteData) => {
         if (setRootMode) { setRootNote(note); setSetRootMode(false); return; }
@@ -173,7 +178,34 @@ const App: React.FC = () => {
         const isSame = (n: NoteData) => n.stringIndex === note.stringIndex && n.fretNumber === note.fretNumber;
         setSelectedNotes(prev => prev.map(n => isSame(n) ? { ...n, accidental: nextAccidental } : n));
         setRootNote(prev => (prev && isSame(prev)) ? { ...prev, accidental: nextAccidental } : prev);
+        if (enharmonicMode) setEnharmonicMode(false);
     };
+
+    const toggleGlobalFlats = () => {
+        const next = !useFlats;
+        const acc: 'b' | '#' = next ? 'b' : '#';
+        setUseFlats(next);
+        setSelectedNotes(prev => prev.map(n => ({ ...n, accidental: acc })));
+        setRootNote(prev => prev ? { ...prev, accidental: acc } : null);
+    };
+
+    const changeChordTuning = (newTuningId: string) => {
+        setChordTuningId(newTuningId);
+        setSelectedNotes(prev => prev.map(n => {
+            const info = getNoteAtPosition(n.stringIndex, n.fretNumber, newTuningId);
+            return { ...n, note: info.note, absoluteSemitone: info.absolute, octave: info.octave };
+        }));
+        setRootNote(prev => {
+            if (!prev) return null;
+            const info = getNoteAtPosition(prev.stringIndex, prev.fretNumber, newTuningId);
+            return { ...prev, note: info.note, absoluteSemitone: info.absolute, octave: info.octave };
+        });
+    };
+
+    const effectiveRoot = rootNote || (selectedNotes.length
+        ? [...selectedNotes].sort((a, b) => a.absoluteSemitone - b.absoluteSemitone)[0]
+        : null);
+
     const captureChord = () => {
         if (savedChords.length >= 9) {
             alert("Has alcanzado el límite de 9 elementos por hoja. Por favor, borra los elementos existentes o exporta tu documento antes de agregar más.");
@@ -195,7 +227,7 @@ const App: React.FC = () => {
         const x = startX + col * (width + gapX);
         const y = startY + row * (height + gapY);
 
-        const newChord: SavedChord = { id: Date.now().toString(), name: detectChordName(rootNote!, selectedNotes, useFlats) || "Sin nombre", notes: [...selectedNotes], rootNote: rootNote ? { ...rootNote } : null, date: Date.now(), showIntervals: noteDisplayMode === 'intervals', useFlats, instrument: 'guitar', tuningId: 'standard', x, y };
+        const newChord: SavedChord = { id: Date.now().toString(), name: detectChordName(effectiveRoot, selectedNotes, useFlats) || "Sin nombre", notes: [...selectedNotes], rootNote: effectiveRoot ? { ...effectiveRoot } : null, date: Date.now(), showIntervals: noteDisplayMode === 'intervals', useFlats, instrument: 'guitar', tuningId: chordTuningId, x, y };
         setSavedChords(prev => [...prev, newChord]); setViewMode('document');
     };
 
@@ -322,10 +354,11 @@ const App: React.FC = () => {
         const onMouseUp = () => { window.removeEventListener('mousemove', onMouseMove); window.removeEventListener('mouseup', onMouseUp); };
         window.addEventListener('mousemove', onMouseMove); window.addEventListener('mouseup', onMouseUp);
     };
-    const detectedChord = rootNote ? detectChordName(rootNote, selectedNotes, useFlats) : null;
-    const suggestion = (rootNote && noteDisplayMode === 'notes') ? getEnharmonicSuggestion(rootNote, selectedNotes, useFlats) : null;
+    const detectedChord = effectiveRoot ? detectChordName(effectiveRoot, selectedNotes, useFlats) : null;
+    const suggestion = (effectiveRoot && noteDisplayMode === 'notes') ? getEnharmonicSuggestion(effectiveRoot, selectedNotes, useFlats) : null;
     const COLORS = ['#000000', '#ffffff', '#ef4444', '#3b82f6', '#eab308', '#22c55e', '#a855f7'];
     const selectedGraphic = graphics.find(g => g.id === selectedGraphicId);
+    const selectedChord = savedChords.find(c => c.id === selectedChordId);
     const renderArrow = (g: GraphicObject) => {
         const w = g.width;
         const h = g.height;
@@ -358,7 +391,7 @@ const App: React.FC = () => {
             {/* HEADER */}
             <div className="bg-slate-900 border-b border-slate-800 p-3 flex items-center justify-between z-50 shadow-md shrink-0 h-16">
                 <div className="flex items-center gap-4">
-                    <div className="flex items-center gap-2 cursor-pointer select-none"><span className="text-xl font-black tracking-tight"><span className="text-yellow-400">DeBoeck</span><span className="text-white">Chord</span><span className="text-yellow-400">Builder</span> <span className="text-xs text-slate-400 font-normal ml-1">V.1.1</span></span></div>
+                    <div className="flex items-center gap-2 cursor-pointer select-none"><span className="text-xl font-black tracking-tight"><span className="text-yellow-400">DeBoeck</span><span className="text-white">Chord</span><span className="text-yellow-400">Builder</span> <span className="text-xs text-slate-400 font-normal ml-1">V.2.0</span></span></div>
                     <div className="flex bg-slate-800 rounded-lg p-1 border border-slate-700 ml-4">
                         <button onClick={() => setViewMode('editor')} className={`px-3 py-1.5 rounded-md text-xs font-bold flex items-center gap-2 ${viewMode === 'editor' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}><Guitar size={14} /> Edición de acordes</button>
                         <button onClick={() => setViewMode('scales')} className={`px-3 py-1.5 rounded-md text-xs font-bold flex items-center gap-2 ${viewMode === 'scales' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}><Music size={14} /> Escalas</button>
@@ -389,7 +422,7 @@ const App: React.FC = () => {
                                 <Camera size={24} />
                             </button>
                         </div>
-                        <Fretboard tuning={tuning} rootNote={rootNote} selectedNotes={selectedNotes} onToggleNote={handleToggleNote} onNoteClick={handleNoteClick} noteDisplayMode={noteDisplayMode} useFlats={useFlats} accentColor={accentColor} showFretNumbers={showFretNumbers} showInlays={showInlays} startFret={1} fretCount={fretCount} showGhostNotes={false} />
+                        <Fretboard tuning={tuning} rootNote={effectiveRoot} selectedNotes={selectedNotes} onToggleNote={handleToggleNote} onNoteClick={handleNoteClick} noteDisplayMode={noteDisplayMode} useFlats={useFlats} accentColor={accentColor} showFretNumbers={showFretNumbers} showInlays={showInlays} startFret={1} fretCount={fretCount} showGhostNotes={false} interactiveNoteClick={setRootMode || enharmonicMode} />
                     </div>
                     <div className="bg-slate-900 border-t border-slate-800 flex flex-col z-50 h-[280px] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
                         {/* ... Inspector Tabs and Content ... */}
@@ -399,10 +432,35 @@ const App: React.FC = () => {
                         </div>
                         <div className="flex-grow p-4 overflow-y-auto bg-slate-900 text-slate-300">
                             {activeTab === 'editor' ? (
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-8 max-w-5xl">
-                                    <div className="space-y-3"><label className="text-xs font-bold text-slate-500 uppercase">Etiquetas</label><div className="flex gap-2"><button onClick={() => setNoteDisplayMode('intervals')} className={`px-4 py-2 rounded-lg text-sm font-bold border ${noteDisplayMode === 'intervals' ? 'bg-indigo-600' : 'bg-slate-800'}`}>Intervalos</button><button onClick={() => setNoteDisplayMode('notes')} className={`px-4 py-2 rounded-lg text-sm font-bold border ${noteDisplayMode === 'notes' ? 'bg-indigo-600' : 'bg-slate-800'}`}>Notas</button></div></div>
-                                    <div className="space-y-3"><label className="text-xs font-bold text-slate-500 uppercase">Fundamental</label><button onClick={() => setSetRootMode(!setRootMode)} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold border ${setRootMode ? 'bg-amber-600 animate-pulse' : 'bg-slate-800'}`}><MousePointer2 size={16} /> Definir Fundamental</button></div>
-                                    <div className="space-y-3"><label className="text-xs font-bold text-slate-500 uppercase">Herramientas</label><div className="flex gap-2"><button onClick={() => playNotes(selectedNotes)} className="p-2 bg-slate-800 hover:bg-green-600 text-slate-300 hover:text-white rounded-lg border border-slate-700"><Play size={20} fill="currentColor" /></button><button onClick={() => { setSelectedNotes([]); setRootNote(null); }} className="p-2 bg-slate-800 hover:bg-red-900 text-slate-300 hover:text-white rounded-lg border border-slate-700"><Trash2 size={20} /></button></div></div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 max-w-6xl">
+                                    <div className="space-y-3">
+                                        <label className="text-xs font-bold text-slate-500 uppercase">Etiquetas y Enarmonía</label>
+                                        <div className="flex flex-wrap gap-2">
+                                            <button onClick={() => setNoteDisplayMode('intervals')} className={`px-3 py-2 rounded-lg text-xs font-bold border ${noteDisplayMode === 'intervals' ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700'}`}>Intervalos</button>
+                                            <button onClick={() => setNoteDisplayMode('notes')} className={`px-3 py-2 rounded-lg text-xs font-bold border ${noteDisplayMode === 'notes' ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700'}`}>Notas</button>
+                                            <button onClick={toggleGlobalFlats} title="Alternar sostenidos / bemoles en todo el acorde" className={`px-3 py-2 rounded-lg text-xs font-bold border ${useFlats ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700'}`}>{useFlats ? '♭ Bemoles' : '♯ Sostenidos'}</button>
+                                        </div>
+                                    </div>
+                                    <div className="space-y-3">
+                                        <label className="text-xs font-bold text-slate-500 uppercase">Fundamental y Enarmonía Puntual</label>
+                                        <div className="flex flex-wrap gap-2">
+                                            <button onClick={() => { setSetRootMode(!setRootMode); setEnharmonicMode(false); }} className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border ${setRootMode ? 'bg-amber-600 border-amber-400 text-white animate-pulse' : 'bg-slate-800 border-slate-700'}`}><MousePointer2 size={15} /> Definir Fundamental</button>
+                                            <button onClick={() => { setEnharmonicMode(!enharmonicMode); setSetRootMode(false); }} title="Activa y toca cualquier nota para alternar ♯/♭ (o usa clic derecho)" className={`px-3 py-2 rounded-lg text-xs font-bold border ${enharmonicMode ? 'bg-amber-600 border-amber-400 text-white animate-pulse' : 'bg-slate-800 border-slate-700'}`}>Cambiar ♯/♭ (nota)</button>
+                                        </div>
+                                    </div>
+                                    <div className="space-y-3">
+                                        <label className="text-xs font-bold text-slate-500 uppercase">Afinación</label>
+                                        <select value={chordTuningId} onChange={(e) => changeChordTuning(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold px-3 py-2 text-white outline-none">
+                                            {Object.values(TUNINGS).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                                        </select>
+                                    </div>
+                                    <div className="space-y-3">
+                                        <label className="text-xs font-bold text-slate-500 uppercase">Herramientas</label>
+                                        <div className="flex gap-2">
+                                            <button onClick={() => playNotes(selectedNotes)} className="p-2 bg-slate-800 hover:bg-green-600 text-slate-300 hover:text-white rounded-lg border border-slate-700" title="Escuchar acorde"><Play size={20} fill="currentColor" /></button>
+                                            <button onClick={() => { setSelectedNotes([]); setRootNote(null); }} className="p-2 bg-slate-800 hover:bg-red-900 text-slate-300 hover:text-white rounded-lg border border-slate-700" title="Limpiar diapasón"><Trash2 size={20} /></button>
+                                        </div>
+                                    </div>
                                 </div>
                             ) : (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 max-w-5xl">
@@ -469,9 +527,9 @@ const App: React.FC = () => {
                                 <div className="flex flex-col gap-1">
                                     <label className="text-xs font-bold text-slate-400 uppercase">Rango de Trastes</label>
                                     <div className="flex items-center gap-2">
-                                        <input type="number" min="0" max="12" value={scaleStartFret} onChange={(e) => setScaleStartFret(parseInt(e.target.value))} className="w-12 bg-slate-800 text-white text-sm rounded-md px-2 py-1 border border-slate-700 text-center" />
+                                        <input type="number" min="0" max="12" value={scaleStartFret} onChange={(e) => { const v = Number(e.target.value); if (!Number.isNaN(v)) setScaleStartFret(Math.max(0, Math.min(12, v))); }} className="w-12 bg-slate-800 text-white text-sm rounded-md px-2 py-1 border border-slate-700 text-center" />
                                         <span className="text-slate-500">-</span>
-                                        <input type="number" min="0" max="12" value={scaleEndFret} onChange={(e) => setScaleEndFret(parseInt(e.target.value))} className="w-12 bg-slate-800 text-white text-sm rounded-md px-2 py-1 border border-slate-700 text-center" />
+                                        <input type="number" min="0" max="12" value={scaleEndFret} onChange={(e) => { const v = Number(e.target.value); if (!Number.isNaN(v)) setScaleEndFret(Math.max(0, Math.min(12, v))); }} className="w-12 bg-slate-800 text-white text-sm rounded-md px-2 py-1 border border-slate-700 text-center" />
                                     </div>
                                 </div>
                             </div>
@@ -509,12 +567,12 @@ const App: React.FC = () => {
                                     <div className="flex items-center gap-2 border-r border-slate-600 pr-4"><span className="text-[10px] uppercase font-bold text-slate-500">Intervalos</span><button onClick={() => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, noteColor: 'default' }) : updateSelectedChordStyle('noteColor', 'default')} className="w-4 h-4 rounded border border-slate-500 bg-white" title="Default"></button>{COLORS.filter(c => c !== '#ffffff').map(c => <button key={`int-${c}`} onClick={() => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, noteColor: c }) : updateSelectedChordStyle('noteColor', c)} className="w-4 h-4 rounded-full border border-slate-600" style={{ backgroundColor: c }}></button>)}</div>
                                     {/* ROOT COLOR */}
                                     <div className="flex items-center gap-2 border-r border-slate-600 pr-4"><span className="text-[10px] uppercase font-bold text-slate-500">Fundamental</span>{COLORS.map(c => <button key={`root-${c}`} onClick={() => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, rootColor: c }) : updateSelectedChordStyle('rootColor', c)} className="w-4 h-4 rounded-full border border-slate-600" style={{ backgroundColor: c }}></button>)}</div>
-                                    <div className="flex items-center gap-2 border-r border-slate-600 pr-4"><span className="text-[10px] uppercase font-bold text-slate-500">Tamaño</span><input type="range" min="0.5" max="1.5" step="0.1" value={docToolMode === 'general' ? globalStyle.noteSize : 1} onChange={(e) => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, noteSize: parseFloat(e.target.value) }) : updateSelectedChordStyle('noteSize', parseFloat(e.target.value))} className="w-20 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer" /></div>
+                                    <div className="flex items-center gap-2 border-r border-slate-600 pr-4"><span className="text-[10px] uppercase font-bold text-slate-500">Tamaño</span><input type="range" min="0.5" max="1.5" step="0.1" value={docToolMode === 'general' ? globalStyle.noteSize : (selectedChord?.noteSize ?? globalStyle.noteSize)} onChange={(e) => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, noteSize: parseFloat(e.target.value) }) : updateSelectedChordStyle('noteSize', parseFloat(e.target.value))} className="w-20 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer" /></div>
 
                                     {/* FONT CONTROLS */}
                                     <div className="flex items-center gap-2 border-r border-slate-600 pr-4">
                                         <span className="text-[10px] uppercase font-bold text-slate-500">Fuente</span>
-                                        <select value={docToolMode === 'general' ? globalStyle.fontFamily : 'Sans'} onChange={(e) => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, fontFamily: e.target.value }) : updateSelectedChordStyle('fontFamily', e.target.value)} className="bg-slate-900 border border-slate-600 rounded text-xs h-6 px-1">
+                                        <select value={docToolMode === 'general' ? (globalStyle.fontFamily || 'Sans') : (selectedChord?.fontFamily || globalStyle.fontFamily || 'Sans')} onChange={(e) => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, fontFamily: e.target.value }) : updateSelectedChordStyle('fontFamily', e.target.value)} className="bg-slate-900 border border-slate-600 rounded text-xs h-6 px-1">
                                             <option value="Sans">Sans</option>
                                             <option value="Serif">Serif</option>
                                             <option value="Mono">Mono</option>
@@ -523,7 +581,7 @@ const App: React.FC = () => {
                                     </div>
                                     <div className="flex items-center gap-2">
                                         <span className="text-[10px] uppercase font-bold text-slate-500">T. Texto</span>
-                                        <input type="range" min="0.5" max="2.0" step="0.1" value={docToolMode === 'general' ? globalStyle.fontSize : 1} onChange={(e) => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, fontSize: parseFloat(e.target.value) }) : updateSelectedChordStyle('fontSize', parseFloat(e.target.value))} className="w-20 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer" />
+                                        <input type="range" min="0.5" max="2.0" step="0.1" value={docToolMode === 'general' ? (globalStyle.fontSize ?? 1) : (selectedChord?.fontSize ?? globalStyle.fontSize ?? 1)} onChange={(e) => docToolMode === 'general' ? setGlobalStyle({ ...globalStyle, fontSize: parseFloat(e.target.value) }) : updateSelectedChordStyle('fontSize', parseFloat(e.target.value))} className="w-20 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer" />
                                     </div>
                                 </>
                             )}
@@ -550,7 +608,7 @@ const App: React.FC = () => {
                                                 </>
                                             )}
                                             <div className="flex flex-col items-center"><span className="text-[8px] uppercase text-slate-500 mb-1">Color</span><div className="flex gap-1">{COLORS.map(c => <button key={c} onClick={() => updateGraphic(selectedGraphicId, 'color', c)} className="w-3 h-3 rounded-full" style={{ backgroundColor: c }}></button>)}</div></div>
-                                            {selectedGraphic?.type !== 'text' && (<div className="flex flex-col items-center w-16"><span className="text-[8px] uppercase text-slate-500">Opacidad</span><input type="range" min="0.1" max="1" step="0.1" onChange={(e) => updateGraphic(selectedGraphicId, 'opacity', parseFloat(e.target.value))} className="w-full h-1" /></div>)}
+                                            {selectedGraphic?.type !== 'text' && (<div className="flex flex-col items-center w-16"><span className="text-[8px] uppercase text-slate-500">Opacidad</span><input type="range" min="0.1" max="1" step="0.1" value={selectedGraphic?.opacity ?? 1} onChange={(e) => updateGraphic(selectedGraphicId, 'opacity', parseFloat(e.target.value))} className="w-full h-1" /></div>)}
                                             <div className="flex flex-col items-center w-16"><span className="text-[8px] uppercase text-slate-500 flex gap-1"><RotateCw size={8} /> Rotación</span><input type="range" min="0" max="360" value={selectedGraphic?.rotation || 0} onChange={(e) => updateGraphic(selectedGraphicId, 'rotation', parseInt(e.target.value))} className="w-full h-1" /></div>
                                             {/* Resize Handles (Allowed for all) */}
                                             <div className="flex items-center gap-2 border-l border-slate-600 pl-2"><div className="flex flex-col"><span className="text-[8px] uppercase text-slate-500">Ancho</span><input type="number" value={selectedGraphic?.width || 0} onChange={(e) => updateGraphic(selectedGraphicId, 'width', parseInt(e.target.value))} className="w-10 bg-slate-900 border border-slate-600 rounded text-[10px] px-1" /></div><div className="flex flex-col"><span className="text-[8px] uppercase text-slate-500">Alto</span><input type="number" value={selectedGraphic?.height || 0} onChange={(e) => updateGraphic(selectedGraphicId, 'height', parseInt(e.target.value))} className="w-10 bg-slate-900 border border-slate-600 rounded text-[10px] px-1" /></div></div>

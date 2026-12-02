@@ -203,11 +203,14 @@ export const ChordSnapshot: React.FC<ChordSnapshotProps> = ({
           const x = paddingX + stringIdx * stringSpacing;
           const note = notes.find(n => n.stringIndex === stringIdx);
           if (!note) return null;
+          const hasMajor3 = rootNote
+            ? notes.some(n => (((n.absoluteSemitone - rootNote.absoluteSemitone) % 12) + 12) % 12 === 4)
+            : false;
           let label = "";
           const shouldDisplayIntervals = isGenericMode || showIntervals;
           if (rootNote && shouldDisplayIntervals) {
             if (rootNote.stringIndex === note.stringIndex && rootNote.fretNumber === note.fretNumber) label = "F";
-            else label = calculateInterval(rootNote.absoluteSemitone, note.absoluteSemitone, useFlats, note.accidental).name;
+            else label = calculateInterval(rootNote.absoluteSemitone, note.absoluteSemitone, useFlats, note.accidental, { hasMajor3 }).name;
           } else label = getNoteDisplay(note.note, useFlats, note.accidental);
 
           if (note.fretNumber === 0) return <g key={`o-${stringIdx}`}><circle cx={x} cy={paddingY - 12} r={baseRadius * 0.6} fill="none" stroke="#000" strokeWidth="2" /></g>;

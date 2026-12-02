@@ -460,16 +460,22 @@ export const systemMetrics = (score: TabScore, width = TAB_WIDTH, paginate = fal
     let hasDiagram = false;
     let hasTopMarks = false;
     let hasPickOrFingering = false;
+    let hasBendWithFing = false;
     let maxFingerStack = 0;
     score.measures.slice(start, end).forEach(m => {
       if (m.section || m.ending) hasTopMarks = true;
       m.events.forEach(e => {
-        if (e.palmMute || e.letRing || e.bends?.some(Boolean) || e.vibrato?.some(Boolean)) hasTopMarks = true;
-        if (e.pickStroke) hasPickOrFingering = true;
+        const hasBend = !!e.bends?.some(Boolean);
+        if (e.palmMute || e.letRing || hasBend || e.vibrato?.some(Boolean)) hasTopMarks = true;
+        if (e.pickStroke) {
+          hasPickOrFingering = true;
+          if (hasBend) hasBendWithFing = true;
+        }
         if (showFing && e.fingerings) {
           const count = e.fingerings.filter((f, idx) => f !== null && e.frets[idx] !== null).length;
           if (count > 0) {
             hasPickOrFingering = true;
+            if (hasBend) hasBendWithFing = true;
             maxFingerStack = Math.max(maxFingerStack, count);
           }
         }
@@ -482,7 +488,7 @@ export const systemMetrics = (score: TabScore, width = TAB_WIDTH, paginate = fal
     if (!score.showStandardNotation) {
       if (hasPickOrFingering) {
         const fingExtra = maxFingerStack > 1 ? (maxFingerStack - 1) * 13 : 0;
-        extra = Math.max(extra, 36 + fingExtra);
+        extra = Math.max(extra, (hasBendWithFing ? 44 : 36) + fingExtra);
       } else if (hasTopMarks) {
         extra = Math.max(extra, 18);
       }

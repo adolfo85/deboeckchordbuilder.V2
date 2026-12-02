@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { NoteData, TabChordDiagram } from '../types';
-import { detectChordName, getNoteAtPosition, getNoteDisplay } from '../utils/theory';
+import { detectChordName, getNoteAtPosition, getNoteDisplay, playNotes } from '../utils/theory';
 import { getTuningStringLabels } from '../utils/tabs';
 
 interface TabChordBuilderProps {
@@ -54,7 +54,13 @@ export const TabChordBuilder: React.FC<TabChordBuilderProps> = ({
     }
     setFrets(prev => prev.map((f, i) => (i === s ? (f === fret ? null : fret) : f)));
   };
-  const toggleOpen = (s: number) => setFrets(prev => prev.map((f, i) => (i === s ? (f === 0 ? null : 0) : f)));
+  const toggleOpen = (s: number) => {
+    if (rootMode) {
+      if (frets[s] === 0) { setRootString(s); setRootMode(false); }
+      return;
+    }
+    setFrets(prev => prev.map((f, i) => (i === s ? (f === 0 ? null : 0) : f)));
+  };
   const clear = () => { setFrets([null, null, null, null, null, null]); setRootString(null); setNameOverride(null); setRootMode(false); };
 
   const loadAttached = () => {
@@ -107,8 +113,8 @@ export const TabChordBuilder: React.FC<TabChordBuilderProps> = ({
       )}
 
       {/* Mini fretboard */}
-      <div>
-        <svg width={width} height={height} className="select-none bg-slate-800 rounded-lg border border-slate-700">
+      <div className="w-full">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full max-w-[260px] mx-auto block select-none bg-slate-800 rounded-lg border border-slate-700">
           {/* fret numbers */}
           {Array.from({ length: FRETS_SHOWN }).map((_, c) => (
             <text key={c} x={GUTTER + c * COL_W + COL_W / 2} y={11} textAnchor="middle" fontSize={10} fontWeight="bold" fill="#64748b">{baseFret + c}</text>
@@ -119,18 +125,21 @@ export const TabChordBuilder: React.FC<TabChordBuilderProps> = ({
               stroke={c === 0 && baseFret === 1 ? '#e2e8f0' : '#475569'} strokeWidth={c === 0 && baseFret === 1 ? 4 : 2} />
           ))}
           {/* strings + open/not-played toggle */}
-          {Array.from({ length: 6 }).map((_, s) => (
-            <g key={s}>
-              <line x1={GUTTER} y1={rowY(s)} x2={GUTTER + FRETS_SHOWN * COL_W} y2={rowY(s)} stroke="#94a3b8" strokeWidth={1 + (5 - s) * 0.25} opacity={0.7} />
-              <text x={9} y={rowY(s) + 4} fontSize={11} fontWeight="bold" fill="#64748b" textAnchor="middle">{STRING_LABELS[s]}</text>
-              <g style={{ cursor: 'pointer' }} onClick={() => toggleOpen(s)}>
-                <rect x={20} y={rowY(s) - ROW_H / 2} width={GUTTER - 22} height={ROW_H} fill="transparent" />
-                {frets[s] === 0
-                  ? <circle cx={32} cy={rowY(s)} r={6} fill="none" stroke="#e2e8f0" strokeWidth={2} />
-                  : <text x={32} y={rowY(s) + 4} fontSize={12} fontWeight="bold" fill="#475569" textAnchor="middle">×</text>}
+          {Array.from({ length: 6 }).map((_, s) => {
+            const isOpenRoot = frets[s] === 0 && effRootString === s;
+            return (
+              <g key={s}>
+                <line x1={GUTTER} y1={rowY(s)} x2={GUTTER + FRETS_SHOWN * COL_W} y2={rowY(s)} stroke="#94a3b8" strokeWidth={1 + (5 - s) * 0.25} opacity={0.7} />
+                <text x={9} y={rowY(s) + 4} fontSize={11} fontWeight="bold" fill="#64748b" textAnchor="middle">{STRING_LABELS[s]}</text>
+                <g style={{ cursor: 'pointer' }} onClick={() => toggleOpen(s)}>
+                  <rect x={20} y={rowY(s) - ROW_H / 2} width={GUTTER - 22} height={ROW_H} fill="transparent" />
+                  {frets[s] === 0
+                    ? <circle cx={32} cy={rowY(s)} r={6} fill={isOpenRoot ? '#dc2626' : 'none'} stroke={isOpenRoot ? '#fecaca' : '#e2e8f0'} strokeWidth={2} />
+                    : <text x={32} y={rowY(s) + 4} fontSize={12} fontWeight="bold" fill="#475569" textAnchor="middle">×</text>}
+                </g>
               </g>
-            </g>
-          ))}
+            );
+          })}
           {/* cells */}
           {Array.from({ length: 6 }).map((_, s) => Array.from({ length: FRETS_SHOWN }).map((__, c) => {
             const fret = baseFret + c;
@@ -153,24 +162,38 @@ export const TabChordBuilder: React.FC<TabChordBuilderProps> = ({
             );
           }))}
         </svg>
-        <div className="flex items-center gap-1 mt-2">
-          <button onClick={() => setBaseFret(Math.max(1, baseFret - 1))} className={`${btn} ${off}`}>◀</button>
-          <span className="text-xs font-bold text-slate-300 w-24 text-center">Trastes {baseFret}–{baseFret + FRETS_SHOWN - 1}</span>
-          <button onClick={() => setBaseFret(Math.min(20, baseFret + 1))} className={`${btn} ${off}`}>▶</button>
-          <button onClick={() => setFlats(!flats)} title="Alternar sostenidos / bemoles (enarmonía)" className={`${btn} ${off} ml-2`}>{flats ? '♭' : '♯'}</button>
-          <button onClick={() => setRootMode(!rootMode)} title="Luego tocá la nota que quieras como fundamental"
-            className={`${btn} ${rootMode ? 'bg-amber-600 border-amber-400 text-white animate-pulse' : off}`}>Fundamental</button>
-          <button onClick={clear} className={`${btn} ${off} hover:!bg-red-900`}>Limpiar</button>
+        <div className="flex items-center justify-between gap-1.5 mt-2">
+          <button onClick={() => setBaseFret(Math.max(1, baseFret - 1))} className={`${btn} ${off}`} title="Traste inferior">◀</button>
+          <span className="text-xs font-bold text-slate-300 whitespace-nowrap">Trastes {baseFret}–{baseFret + FRETS_SHOWN - 1}</span>
+          <button onClick={() => setBaseFret(Math.min(20, baseFret + 1))} className={`${btn} ${off}`} title="Traste superior">▶</button>
         </div>
+        <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+          <button onClick={() => setFlats(!flats)} title="Alternar sostenidos / bemoles (enarmonía)" className={`${btn} ${off} whitespace-nowrap`}>
+            {flats ? '♭ Bemol' : '♯ Sost.'}
+          </button>
+          <button onClick={() => playNotes(notes)} disabled={notes.length === 0} title="Escuchar acorde" className={`${btn} ${off} disabled:opacity-40 whitespace-nowrap`}>
+            ▶ Escuchar
+          </button>
+          <button onClick={clear} className={`${btn} ${off} hover:!bg-red-900 whitespace-nowrap`}>
+            Limpiar
+          </button>
+        </div>
+        <button
+          onClick={() => setRootMode(!rootMode)}
+          title="Luego tocá la nota que quieras como fundamental"
+          className={`w-full mt-1.5 ${btn} ${rootMode ? 'bg-amber-600 border-amber-400 text-white animate-pulse' : off}`}
+        >
+          {rootMode ? 'Toca la nota fundamental...' : 'Definir Fundamental'}
+        </button>
       </div>
 
       {/* Name + insert */}
-      <div className="flex flex-col gap-2 min-w-[220px]">
+      <div className="flex flex-col gap-2 min-w-0 w-full">
         <span className="text-[10px] uppercase font-bold text-slate-500">Cifrado americano</span>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 min-w-0">
           <input value={name} onChange={e => setNameOverride(e.target.value)} placeholder="p. ej. Cmaj7"
-            className="flex-grow bg-slate-800 border border-slate-700 rounded-lg text-lg font-black px-3 py-1.5 w-40 text-white outline-none focus:ring-1 focus:ring-indigo-500" />
-          {nameOverride !== null && <button onClick={() => setNameOverride(null)} title="Volver al nombre detectado" className={`${btn} ${off}`}>Auto</button>}
+            className="min-w-0 w-full flex-1 bg-slate-800 border border-slate-700 rounded-lg text-lg font-black px-3 py-1.5 text-white outline-none focus:ring-1 focus:ring-indigo-500" />
+          {nameOverride !== null && <button onClick={() => setNameOverride(null)} title="Volver al nombre detectado" className={`${btn} ${off} shrink-0`}>Auto</button>}
         </div>
         <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none">
           <input type="checkbox" checked={showDiagram} onChange={e => setShowDiagram(e.target.checked)} className="rounded bg-slate-800 border-slate-700 text-indigo-600 focus:ring-0" />

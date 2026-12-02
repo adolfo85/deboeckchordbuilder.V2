@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera, Trash2, Plus, Eraser, Music, ChevronDown, ChevronUp, Clock,
-  LayoutGrid, Guitar, Layers, Play, Pause, Square, PanelLeft, PanelLeftClose,
+  LayoutGrid, Guitar, Layers, Play, Pause, Square, SkipBack, PanelLeft, PanelLeftClose,
   Undo2, Redo2, Copy, ClipboardPaste, Repeat, Download, FileText, Check, X, Volume2
 } from 'lucide-react';
 import {
@@ -17,7 +17,7 @@ import {
   getKeySig, DEFAULT_STAFF_GAP, cloneScore, getTuningStringLabels,
   insertEventAt, duplicateMeasure, clearMeasure, fillMeasureWithRests, exportScoreToAsciiTab
 } from '../utils/tabs';
-import { TUNINGS } from '../utils/theory';
+import { TUNINGS, getNoteAtPosition, getNoteDisplay } from '../utils/theory';
 import { startTabPlayback, TabPlaybackController, PlaybackArticulation } from '../utils/tabAudio';
 
 interface TabEditorProps {
@@ -65,11 +65,11 @@ const AccordionSection: React.FC<{
   <div className="bg-slate-950/90 border border-slate-800 rounded-xl overflow-hidden">
     <button
       onClick={onToggle}
-      className="w-full px-3 py-2.5 flex items-center justify-between bg-slate-950 hover:bg-slate-800/60 transition-colors text-left"
+      className="w-full px-3 py-2.5 flex items-center justify-between gap-2 bg-slate-950 hover:bg-slate-800/60 transition-colors text-left"
     >
-      <span className="text-xs font-bold text-slate-200">{title}</span>
-      <span className="flex items-center gap-1.5">
-        {badge && <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-950/80 text-indigo-300 font-mono">{badge}</span>}
+      <span className="text-xs font-bold text-slate-200 truncate min-w-0">{title}</span>
+      <span className="flex items-center gap-1.5 shrink-0">
+        {badge && <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-950/80 text-indigo-300 font-mono max-w-[120px] truncate">{badge}</span>}
         {open ? <ChevronUp size={13} className="text-slate-400" /> : <ChevronDown size={13} className="text-slate-400" />}
       </span>
     </button>
@@ -91,6 +91,10 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
   const [sidebarTab, setSidebarTab] = useState<'notation' | 'chords' | 'measure'>('notation');
   const [openSec, setOpenSec] = useState<Record<string, boolean>>({ duration: true, frets: true });
   const toggleSec = (k: string) => setOpenSec(prev => ({ ...prev, [k]: !prev[k] }));
+  const [openMeasureSec, setOpenMeasureSec] = useState<Record<string, boolean>>({ metric: true });
+  const toggleMeasureSec = (k: string) => setOpenMeasureSec(prev => ({ ...prev, [k]: !prev[k] }));
+  const setAllNotationSecs = (v: boolean) => setOpenSec({ duration: v, frets: v, pick: v, phrasing: v, expression: v, accidentals: v, tuplets: v });
+  const setAllMeasureSecs = (v: boolean) => setOpenMeasureSec({ metric: v, repeats: v, layout: v, manage: v });
 
   // Undo / Redo stacks
   const [undoStack, setUndoStack] = useState<TabScore[]>([]);
@@ -251,12 +255,46 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
     cancelPending();
     const frets = (whole || curEvent.rest) ? emptyFrets() : curEvent.frets.map((f, i) => i === cur.string ? null : f);
     const empty = whole || curEvent.rest || frets.every(f => f === null);
+    const clearAt = <T,>(arr: T[] | undefined, idx: number, fallback: T): T[] | undefined =>
+      arr ? arr.map((v, i) => (i === idx ? fallback : v)) : undefined;
     updateScore(mutateMeasure(score, cur.m, m => ({
       ...m,
       events: m.events.flatMap((ev, i) => {
         if (i !== cur.slot) return [ev];
-        if (!empty) return [{ ...ev, frets }];
-        return ev.rest ? (ev.tuplet ? [ev] : []) : [{ ...ev, rest: true, frets: emptyFrets() }];
+        if (!empty) {
+          return [{
+            ...ev,
+            frets,
+            ties: clearAt(ev.ties, cur.string, false),
+            hammerPull: clearAt(ev.hammerPull, cur.string, false),
+            slides: clearAt(ev.slides, cur.string, false),
+            bends: clearAt(ev.bends, cur.string, null),
+            vibrato: clearAt(ev.vibrato, cur.string, false),
+            harmonics: clearAt(ev.harmonics, cur.string, null),
+            ghost: clearAt(ev.ghost, cur.string, false),
+            accidentals: clearAt(ev.accidentals, cur.string, null),
+            fingerings: clearAt(ev.fingerings, cur.string, null),
+          }];
+        }
+        return ev.rest ? (ev.tuplet ? [ev] : []) : [{
+          ...ev,
+          rest: true,
+          frets: emptyFrets(),
+          ties: undefined,
+          hammerPull: undefined,
+          slides: undefined,
+          bends: undefined,
+          vibrato: undefined,
+          harmonics: undefined,
+          ghost: undefined,
+          accidentals: undefined,
+          fingerings: undefined,
+          pickStroke: null,
+          palmMute: false,
+          letRing: false,
+          accent: false,
+          staccato: false,
+        }];
       }),
     })));
   };
@@ -496,6 +534,25 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
     setIsPaused(false);
   };
 
+  const handlePlayFromStart = () => {
+    handleStop();
+    const ctrl = startTabPlayback(
+      score,
+      { m: 0, slot: 0 },
+      pos => setPlaybackCursor(pos),
+      () => {
+        setIsPlaying(false);
+        setIsPaused(false);
+        setPlaybackCursor(null);
+        playbackRef.current = null;
+      },
+      { articulation, speed, metronome, loopMeasure: null }
+    );
+    playbackRef.current = ctrl;
+    setIsPlaying(true);
+    setIsPaused(false);
+  };
+
   const handleArticulationChange = (newArt: PlaybackArticulation) => {
     setArticulation(newArt);
     onChange({ ...score, playbackArticulation: newArt });
@@ -619,6 +676,10 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
   const over = used > cap + 0.001;
   const { pageCount } = systemMetrics(score, TAB_WIDTH, true);
   const totalPaperHeight = pageCount * PAGE.height + (pageCount - 1) * PAGE.gap;
+  const curNoteInfo = curFret !== null ? getNoteAtPosition(cur.string, curFret, tuningId) : null;
+  const curNoteLabel = curNoteInfo
+    ? `${getNoteDisplay(curNoteInfo.note, curAccidental === 'b' || curKeyDef.type === 'b', curAccidental === '#' || curAccidental === 'b' ? curAccidental : undefined)}${curNoteInfo.octave}`
+    : null;
   const btn = 'px-2 py-1 rounded-lg text-xs font-bold border transition-colors';
   const on = 'bg-indigo-600 border-indigo-400 text-white';
   const off = 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700';
@@ -652,6 +713,13 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
 
         {/* PLAYBACK BAR */}
         <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded-xl border border-slate-800 shadow-inner">
+          <button
+            onClick={handlePlayFromStart}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-indigo-700 text-slate-300 hover:text-white border border-slate-700 transition-colors"
+            title="Reproducir desde el principio (Compás 1)"
+          >
+            <SkipBack size={12} fill="currentColor" />
+          </button>
           <button
             onClick={handlePlayToggle}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
@@ -802,9 +870,18 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                 </button>
               </div>
 
-              <div className="flex-grow overflow-y-auto p-3.5 space-y-4">
+              <div className="flex-grow overflow-y-auto p-3.5 space-y-3">
                 {sidebarTab === 'notation' && (
                   <>
+                    <div className="flex items-center justify-between px-0.5 text-[10px]">
+                      <span className="uppercase font-bold tracking-wider text-slate-400">Categorías</span>
+                      <div className="flex items-center gap-2">
+                        <button onClick={() => setAllNotationSecs(true)} className="text-indigo-400 hover:text-indigo-300 font-bold">Expandir</button>
+                        <span className="text-slate-600">·</span>
+                        <button onClick={() => setAllNotationSecs(false)} className="text-slate-400 hover:text-slate-300 font-bold">Colapsar</button>
+                      </div>
+                    </div>
+
                     {/* 1. Duración y Ritmo */}
                     <AccordionSection
                       title="Duración y Ritmo"
@@ -812,23 +889,23 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                       onToggle={() => toggleSec('duration')}
                       badge={`${NOTE_VALUES.find(n => n.id === duration)?.name}${dotted ? ' (punt.)' : ''}`}
                     >
-                      <div className="grid grid-cols-6 gap-1">
+                      <div className="grid grid-cols-3 gap-1.5">
                         {NOTE_VALUES.map(n => (
                           <button
                             key={n.id}
                             title={n.name}
                             onClick={() => chooseDuration(n.id)}
-                            className={`flex flex-col items-center px-1 py-1.5 rounded-lg border transition-colors ${duration === n.id ? on : off}`}
+                            className={`min-w-0 overflow-hidden flex flex-col items-center px-1.5 py-1.5 rounded-lg border transition-colors ${duration === n.id ? on : off}`}
                           >
                             <NoteIcon v={n.id} />
-                            <span className="text-[8px] font-bold leading-none mt-1 truncate">{n.name}</span>
+                            <span className="text-[10px] font-bold leading-tight mt-1 w-full text-center truncate">{n.name}</span>
                           </button>
                         ))}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        <button onClick={toggleDot} title="Puntillo (.)" className={`${btn} ${dotted ? on : off}`}>Puntillo (.)</button>
-                        <button onClick={toggleRest} title="Silencio (R)" className={`${btn} ${curEvent?.rest ? on : off}`}>Silencio (R)</button>
-                        <button onClick={insertSlotHere} title="Insertar silencio antes del cursor (Insert)" className={`${btn} ${off}`}>+ Insertar</button>
+                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        <button onClick={toggleDot} title="Puntillo (.)" className={`${btn} ${dotted ? on : off} truncate`}>Puntillo (.)</button>
+                        <button onClick={toggleRest} title="Silencio (R)" className={`${btn} ${curEvent?.rest ? on : off} truncate`}>Silencio (R)</button>
+                        <button onClick={insertSlotHere} title="Insertar silencio antes del cursor (Insert)" className={`${btn} ${off} truncate`}>+ Insertar</button>
                       </div>
                     </AccordionSection>
 
@@ -839,7 +916,25 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                       onToggle={() => toggleSec('frets')}
                       badge={`Cda ${stringLabels[cur.string]}${curFret !== null ? ` · ${curFret}` : ''}`}
                     >
-                      <div className="flex items-center justify-end">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1">
+                          <button
+                            disabled={curFret === null || curFret <= 0}
+                            onClick={() => transposeFret(-1)}
+                            title="Bajar 1 traste (-)"
+                            className="px-2 py-0.5 rounded text-[10px] font-bold border bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+                          >
+                            −1 traste
+                          </button>
+                          <button
+                            disabled={curFret === null || curFret >= MAX_FRET}
+                            onClick={() => transposeFret(1)}
+                            title="Subir 1 traste (+)"
+                            className="px-2 py-0.5 rounded text-[10px] font-bold border bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+                          >
+                            +1 traste
+                          </button>
+                        </div>
                         <button
                           onClick={() => { cancelPending(); setAutoAdvance(!autoAdvance); }}
                           className={`px-2 py-0.5 rounded text-[10px] font-bold border ${autoAdvance ? on : off}`}
@@ -847,7 +942,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           Avance auto: {autoAdvance ? 'ON' : 'OFF'}
                         </button>
                       </div>
-                      <div className="grid grid-cols-7 gap-1">
+                      <div className="grid grid-cols-5 gap-1">
                         {Array.from({ length: 25 }, (_, f) => (
                           <button
                             key={f}
@@ -1056,8 +1151,22 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
 
                 {sidebarTab === 'measure' && (
                   <>
-                    {/* Tuning & Key Signature */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between px-0.5 text-[10px]">
+                      <span className="uppercase font-bold tracking-wider text-slate-400">Opciones de Compás</span>
+                      <div className="flex items-center gap-2">
+                        <button onClick={() => setAllMeasureSecs(true)} className="text-indigo-400 hover:text-indigo-300 font-bold">Expandir</button>
+                        <span className="text-slate-600">·</span>
+                        <button onClick={() => setAllMeasureSecs(false)} className="text-slate-400 hover:text-slate-300 font-bold">Colapsar</button>
+                      </div>
+                    </div>
+
+                    {/* Afinación, Armadura y Métrica */}
+                    <AccordionSection
+                      title="Afinación, Armadura y Métrica"
+                      open={!!openMeasureSec.metric}
+                      onToggle={() => toggleMeasureSec('metric')}
+                      badge={`${curMeasure.timeSig.num}/${curMeasure.timeSig.den} · ♩=${curMeasure.tempo}`}
+                    >
                       <div>
                         <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Afinación</span>
                         <select
@@ -1100,7 +1209,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                         </select>
                       </div>
 
-                      {/* Time Signature & Tempo */}
                       <div className="flex items-center gap-2 pt-1">
                         <span className="text-[10px] uppercase font-bold text-slate-400">Métrica:</span>
                         <select
@@ -1148,40 +1256,44 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           <span>solo este compás</span>
                         </label>
                       </div>
-                    </div>
+                    </AccordionSection>
 
-                    {/* Section & Repeats */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
-                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Sección y Repeticiones</span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          value={curMeasure.section || ''}
-                          onChange={e => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, section: e.target.value || undefined })))}
-                          placeholder="Etiqueta (ej. Intro, Solo...)"
-                          className="flex-grow bg-slate-800 border border-slate-700 rounded-lg text-xs px-2.5 py-1.5 text-white outline-none"
-                        />
+                    {/* Sección y Repeticiones */}
+                    <AccordionSection
+                      title="Sección y Repeticiones"
+                      open={!!openMeasureSec.repeats}
+                      onToggle={() => toggleMeasureSec('repeats')}
+                      badge={[curMeasure.section, curMeasure.repeatStart ? '|:' : '', curMeasure.repeatEnd ? ':|' : '', curMeasure.ending].filter(Boolean).join(' ') || undefined}
+                    >
+                      <input
+                        value={curMeasure.section || ''}
+                        onChange={e => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, section: e.target.value || undefined })))}
+                        placeholder="Etiqueta (ej. Intro, Verso, Solo...)"
+                        className="w-full bg-slate-800 border border-slate-700 rounded-lg text-xs px-2.5 py-1.5 text-white outline-none"
+                      />
+                      <div className="grid grid-cols-4 gap-1">
                         {['Intro', 'Verso', 'Coro', 'Solo'].map(tag => (
                           <button
                             key={tag}
                             onClick={() => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, section: m.section === tag ? undefined : tag })))}
-                            className={`px-1.5 py-1 rounded text-[10px] font-bold border ${curMeasure.section === tag ? on : off}`}
+                            className={`py-1 rounded text-[10px] font-bold border truncate ${curMeasure.section === tag ? on : off}`}
                           >
-                            {tag[0]}
+                            {tag}
                           </button>
                         ))}
                       </div>
-                      <div className="grid grid-cols-4 gap-1.5">
+                      <div className="grid grid-cols-2 gap-1.5">
                         <button
                           onClick={() => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, repeatStart: !m.repeatStart })))}
                           className={`${btn} ${curMeasure.repeatStart ? on : off}`}
                         >
-                          |: Inicio
+                          |: Inicio rep.
                         </button>
                         <button
                           onClick={() => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, repeatEnd: !m.repeatEnd })))}
                           className={`${btn} ${curMeasure.repeatEnd ? on : off}`}
                         >
-                          :| Fin
+                          :| Fin rep.
                         </button>
                         <button
                           onClick={() => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, ending: m.ending === '1.' ? null : '1.' })))}
@@ -1196,11 +1308,32 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           Casilla 2.
                         </button>
                       </div>
-                    </div>
+                      {curMeasure.repeatEnd && (
+                        <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Repeticiones:</span>
+                          <div className="flex gap-1">
+                            {[2, 3, 4].map(cnt => (
+                              <button
+                                key={cnt}
+                                onClick={() => updateScore(mutateMeasure(score, cur.m, m => ({ ...m, repeatCount: cnt })))}
+                                className={`px-2 py-0.5 rounded text-xs font-bold border ${(curMeasure.repeatCount ?? 2) === cnt ? on : off}`}
+                              >
+                                ×{cnt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </AccordionSection>
 
-                    {/* Layout */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Compases por sistema</span>
+                    {/* Maquetación */}
+                    <AccordionSection
+                      title="Maquetación"
+                      open={!!openMeasureSec.layout}
+                      onToggle={() => toggleMeasureSec('layout')}
+                      badge={`Máx. ${score.measuresPerSystem}/sist. · ${pageCount} pág.`}
+                    >
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Máx. compases por sistema</span>
                       <div className="flex gap-1.5">
                         {[1, 2, 3, 4, 5, 6].map(n => (
                           <button
@@ -1226,11 +1359,15 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                           />
                         </div>
                       )}
-                    </div>
+                    </AccordionSection>
 
-                    {/* Measure Management */}
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Gestión de Compases ({score.measures.length})</span>
+                    {/* Gestión de Compases */}
+                    <AccordionSection
+                      title="Gestión de Compases"
+                      open={!!openMeasureSec.manage}
+                      onToggle={() => toggleMeasureSec('manage')}
+                      badge={`${score.measures.length} comp.`}
+                    >
                       <div className="grid grid-cols-2 gap-1.5">
                         <button onClick={insertMeasureAfter} className={`${btn} ${off} flex items-center justify-center gap-1`}><Plus size={12} /> Insertar aquí</button>
                         <button onClick={addMeasureEnd} className={`${btn} ${off} flex items-center justify-center gap-1`}><Plus size={12} /> Al final</button>
@@ -1242,7 +1379,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
                       <button onClick={clearAll} className={`w-full ${btn} ${off} hover:!bg-red-900 flex items-center justify-center gap-1 mt-1`}>
                         <Eraser size={12} /> Limpiar toda la tablatura
                       </button>
-                    </div>
+                    </AccordionSection>
                   </>
                 )}
               </div>
@@ -1301,7 +1438,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({ score, onChange, onCapture
       {/* STATUS BAR */}
       <div className="bg-slate-900 border-t border-slate-800 px-4 py-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400 shrink-0">
         <span className="font-bold text-slate-300">
-          C.{safeM + 1} · Cda {stringLabels[cur.string]} ·{' '}
+          C.{safeM + 1} · Cda {stringLabels[cur.string]}
+          {curFret !== null && curNoteLabel ? ` · Traste ${curFret} (${curNoteLabel})` : ''} ·{' '}
           <span className={over ? 'text-red-400' : used < cap - 0.001 ? 'text-amber-400' : 'text-emerald-400'}>
             {fmtQuarters(used)} / {fmtQuarters(cap)} negras
           </span>
